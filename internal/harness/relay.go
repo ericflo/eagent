@@ -1378,16 +1378,26 @@ func (r *Runtime) settleExited(rel *state.Relay, except ...string) {
 // name), so it certainly did not go: not_sent. False when it was not held
 // there (or a hook claimed it first), for the caller to report it
 // unconfirmed. The one take-back for an agent that ended: settleExited, and
-// settleSend for the hand-over being typed as it ended. (A restart takes its
-// own back before its launch clears the spool: relayLaunch.takenBack.)
-// Loop goroutine.
+// settleSend for the hand-over being typed as it ended. (A start takes its
+// own back before its launch clears the spool: relayLaunch.takenBack. One
+// it took a moment ago, its record of that still to come, was taken back
+// all the same.) Loop goroutine.
 func (r *Runtime) takeBack(rel *state.Relay, id, mode, how string) bool {
 	if mode != "after_turn" || rel == nil {
 		return false
 	}
 	spool := SpoolOf(r.sess.Path, rel)
-	if spool == "" || !relay.Unspool(spool, id) {
+	if spool == "" {
 		return false
+	}
+	if !relay.Unspool(spool, id) {
+		r.relays.mu.Lock()
+		job := r.relays.launching[rel.Name]
+		took := job != nil && slices.Contains(job.takenBack, id)
+		r.relays.mu.Unlock()
+		if !took {
+			return false
+		}
 	}
 	r.append(event.New(event.RelayDelivered, event.ActorHarness, event.RelayDeliveredData{Name: rel.Name, ID: id, OK: false, Outcome: event.DeliveryNotSent, Detail: "it was held for the end of the agent's turn and taken back unread when the agent " + how}))
 	return true

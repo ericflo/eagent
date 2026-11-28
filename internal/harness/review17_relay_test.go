@@ -28,6 +28,14 @@ type r17HeldSeat struct {
 	release chan struct{}
 	spool   func() string // where a message held for the turn's end waits
 	err     error
+	closing chan struct{} // when set, its terminal takes until this is closed to close
+}
+
+func (s *r17HeldSeat) Kill() error {
+	if s.closing != nil {
+		<-s.closing
+	}
+	return s.fakeSeat.Kill()
 }
 
 func (s *r17HeldSeat) Send(id, text, mode string) (string, error) {

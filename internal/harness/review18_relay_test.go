@@ -377,3 +377,53 @@ func TestAHeldMessageOfAnAgentBroughtBackAfterASwitchIsTakenBackAtItsRestart(t *
 		t.Errorf("the message is recorded as %q and the phone shows it as %q; want not sent, failed (which offers to send it again)", o, receipt)
 	}
 }
+
+// The user stops Claude while a message held for the end of its turn is
+// still being handed over, and Claude is started again while its terminal
+// is still closing. The hand-over ends, and then the start takes the
+// message back unread; eagent is busy and gets to both afterwards, the
+// hand-over's end first. The message is recorded as not sent, once. (The
+// hand-over's end found the message gone from where it waited and
+// recorded it as unconfirmed, which the phone shows as sent; the start's
+// own record of taking it back then found an outcome and wrote nothing.)
+func TestAMessageAStartTookBackIsNotSentWhenItsHandOverEndsBeforeThatIsRecorded(t *testing.T) {
+	rt, seat, g, _, id, seq := r18Typing(t, "after_turn")
+	seat.closing = make(chan struct{})
+	relayToolAsync(rt, map[string]any{"action": "stop", "reason": "the user stopped it"})
+	waitFor(t, "the stop recorded", func() (ok bool) {
+		rt.sync(func() { ok = rt.st.Relays["claude"].Ended })
+		return ok
+	})
+	restarted := relayToolAsync(rt, map[string]any{"action": "restart"})
+	waitFor(t, "the start begun", func() bool {
+		rt.relays.mu.Lock()
+		defer rt.relays.mu.Unlock()
+		return rt.relays.launching["claude"] != nil
+	})
+	// eagent is busy: what is handed to its loop from here waits in order.
+	busy, free := make(chan struct{}), make(chan struct{})
+	rt.enqueue(func() { close(busy); <-free })
+	<-busy
+	close(seat.release)
+	waitFor(t, "the hand-over's end to wait for the loop", func() bool { return len(rt.loop) >= 1 })
+	close(seat.closing)
+	waitFor(t, "the start's record of the take-back to wait behind it", func() bool { return len(rt.loop) >= 2 })
+	close(free)
+	g.release <- struct{}{}
+	recv(t, restarted, "the restart")
+	var outcomes int
+	var o state.SendOutcome
+	var receipt string
+	rt.sync(func() {
+		for _, ev := range rt.st.Events {
+			var d event.RelayDeliveredData
+			if ev.Type == event.RelayDelivered && ev.Decode(&d) == nil && d.ID == id {
+				outcomes++
+			}
+		}
+		o, receipt = rt.st.SendOutcome(id), sendsReceipt(rt.st, map[string]int64{id: seq}, seq)
+	})
+	if o != state.SendNotSent || receipt != "failed" || outcomes != 1 {
+		t.Errorf("the message is recorded as %q (%d outcomes) and the phone shows it as %q; want not sent once, failed (which offers to send it again)", o, outcomes, receipt)
+	}
+}
