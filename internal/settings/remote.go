@@ -1009,20 +1009,20 @@ func (s *Service) prepare(p control.Proposal, grant control.Grant, undo bool, in
 
 // needsPreset reports whether a project file's values make the summarizer
 // dedicated and write a route for it that does not stand as written: the
-// route or its fallback lacks a part (or holds one that cannot load). The
-// loader takes a route as written, so that file loads only while a saved
-// preset or a variable gives the rest. The file must load without the
-// variables too: the summarizer is dedicated where the file says so,
-// whatever a variable says, and a field a variable gives is still one the
-// file lacks. It is dedicated where a variable makes it so as well: the
-// configuration in force must load.
+// route or its fallback lacks a part (or holds one that cannot load); an
+// empty route, {}, lacks them all. The loader takes a route as written, so
+// that file loads only while a saved preset or a variable gives the rest.
+// The file must load without the variables too: the summarizer is
+// dedicated where the file says so, whatever a variable says, and a field
+// a variable gives is still one the file lacks. It is dedicated where a
+// variable makes it so as well: the configuration in force must load.
 func needsPreset(values map[string]any) bool {
 	mode, _ := pointerValue(values, "/summarizer/mode")
 	if os.Getenv("EAGENT_SUMMARIZER_MODE") == config.SummarizerDedicated {
 		mode = config.SummarizerDedicated
 	}
 	own, _ := pointerValue(values, "/summarizer/model")
-	if has, _ := own.(map[string]any); mode != config.SummarizerDedicated || len(has) == 0 {
+	if _, route := own.(map[string]any); mode != config.SummarizerDedicated || !route {
 		return false
 	}
 	var route config.ModelRoute

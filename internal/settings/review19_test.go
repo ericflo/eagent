@@ -205,3 +205,29 @@ func TestAPresetChosenBesideAPickOfAnotherRouteIsStillChecked(t *testing.T) {
 		})
 	}
 }
+
+// Finding 9. The project file gives the summarizer an empty route of its
+// own, `"model": {}`, which is harmless while the summarizer runs on the
+// main model. Under a saved preset that gives a whole route, the app sets
+// the summarizer to a model of its own. The file would then load only
+// while that saved preset is in force, so the change is refused, as it is
+// for a route with only some of its parts. (An empty route was taken for
+// no route: the change was written, and without the saved preset the file
+// no longer loaded, in a session or in the app.)
+func TestASummarizerMadeDedicatedOverAnEmptyRouteIsRefused(t *testing.T) {
+	const file = `{"summarizer":{"model":{}}}`
+	project, err := r17Apply(t, r17Case{
+		file:   file,
+		bundle: `{"summarizer":{"model":{"protocol":"openai-chat","base_url":"https://api.together.xyz/v1","model":"zai-org/GLM-5.3","api_key_env":"TOGETHER_API_KEY"}}}`,
+		env:    map[string]string{"EAGENT_CONFIG": "mine"},
+		edits:  []control.Edit{{Op: "set", Key: "/summarizer/mode", Value: "dedicated"}},
+	})
+	raw, _ := os.ReadFile(config.File(project))
+	if err == nil || !strings.Contains(err.Error(), "nothing was changed") || string(raw) != file {
+		t.Errorf("got %v; want the change refused and nothing written. The file:\n%s", err, raw)
+	}
+	os.Unsetenv("EAGENT_CONFIG")
+	if _, err := config.Load(project, ""); err != nil {
+		t.Errorf("without the saved preset the file no longer loads: %v", err)
+	}
+}
