@@ -129,8 +129,18 @@ func (s *Service) prepareResource(editor *config.Editor, p control.Proposal, gra
 				return change, err
 			}
 			// A bundle can become the default from here, so its routes pair
-			// keys with addresses only as a remote edit may.
-			if err := s.CheckRemoteRoutes(cfg, config.Resolve(s.Project, s.Preset, s.Bundle).Effective); err != nil {
+			// keys with addresses only as a remote edit may. The pairs in
+			// an undo's own bytes were saved on this machine (the delete
+			// it reverses removed the file that held them).
+			var recorded []config.ModelRoute
+			if len(restored) > 0 {
+				for _, a := range configRoutes(cfg) {
+					for cur := &a; cur != nil; cur = cur.Fallback {
+						recorded = append(recorded, config.ModelRoute{BaseURL: cur.BaseURL, APIKeyEnv: cur.APIKeyEnv})
+					}
+				}
+			}
+			if err := s.CheckRemoteRoutes(cfg, config.Resolve(s.Project, s.Preset, s.Bundle).Effective, recorded...); err != nil {
 				return change, err
 			}
 			if err := s.checkRemoteProfiles(cfg, restored); err != nil {

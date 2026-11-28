@@ -827,6 +827,17 @@ func (s *Service) prepare(p control.Proposal, grant control.Grant, undo bool, in
 			d.Fields[i].Shape.Enum = enum
 		}
 	}
+	if undo {
+		// No default agent is "" in a file `eagent config --write` wrote
+		// (spelled out, so a layer below names none). The editor offers no
+		// such choice; an undo puts it back as it was.
+		d.Fields = slices.Clone(d.Fields)
+		for i, f := range d.Fields {
+			if f.Key == "/relay/default" {
+				d.Fields[i].Shape.Enum = append(slices.Clone(f.Shape.Enum), "")
+			}
+		}
+	}
 	if err = checks.Validate(d, grant); err != nil {
 		return
 	}
@@ -871,6 +882,15 @@ func (s *Service) prepare(p control.Proposal, grant control.Grant, undo bool, in
 	if v, written := pointerValue(values, "/summarizer/model"); picks && (!written || v == nil) && (layers.Summarizer.Model == nil || mode == config.SummarizerDedicated) && slices.ContainsFunc(p.Edits, func(e control.Edit) bool {
 		return e.Op == "set" && strings.HasPrefix(e.Key, "/summarizer/model/")
 	}) {
+		// The route starts from the main model's as it is now. A change
+		// that also replaces the main model (a preset chosen, a model
+		// picked) would start it from the one being replaced.
+		if slices.ContainsFunc(p.Edits, func(e control.Edit) bool {
+			return e.Key == "/preset" || e.Key == "/default_config" || e.Key == "/model" || strings.HasPrefix(e.Key, "/model/")
+		}) {
+			err = &pickRefused{"this change gives the summarizer a model of its own, which starts from the main model's, and changes the main model too; make the two changes one after the other; nothing was changed"}
+			return
+		}
 		// The route as the layers write it: a variable's value is not the
 		// file's to keep.
 		seed := layers.Model
@@ -961,13 +981,14 @@ func (s *Service) prepare(p control.Proposal, grant control.Grant, undo bool, in
 // dedicated and write a route for it that does not stand as written: the
 // route or its fallback lacks a part (or holds one that cannot load). The
 // loader takes a route as written, so that file loads only under a saved
-// preset that gives the rest. What a variable gives is not the file's to
-// say or to lack: the mode, and the route's own fields (never its
-// fallback's), as the loader takes them.
+// preset that gives the rest. The summarizer is dedicated where the file
+// says so, whatever a variable says (the file must load without the
+// variable too), and where a variable makes it so. A field of the route a
+// variable gives is not the file's to lack (never its fallback's).
 func needsPreset(values map[string]any) bool {
 	mode, _ := pointerValue(values, "/summarizer/mode")
-	if v := os.Getenv("EAGENT_SUMMARIZER_MODE"); v != "" {
-		mode = v
+	if os.Getenv("EAGENT_SUMMARIZER_MODE") == config.SummarizerDedicated {
+		mode = config.SummarizerDedicated
 	}
 	own, _ := pointerValue(values, "/summarizer/model")
 	if has, _ := own.(map[string]any); mode != config.SummarizerDedicated || len(has) == 0 {
@@ -1021,10 +1042,12 @@ func (s *Service) routePicks(values map[string]any, edits []control.Edit, prior 
 	// chosen or unset, /default_config, can bring another preset with it
 	// and is no pick: the file's own route is not that change's to remove.)
 	// The pick is the preset the proposal leaves the file naming ("" for
-	// none) where the file named another, whatever a layer above the file
-	// names or then makes of it: the file's own choice of model goes all
-	// the same, and where that layer keeps another model running, the
-	// check below refuses the pick.
+	// none) where the file named another, or one the proposal sets, the
+	// one the file already names included (the app sends that when the
+	// same preset is chosen again), whatever a layer above the file names
+	// or then makes of it: the file's own choice of model goes all the
+	// same, and where that layer keeps another model running, the check
+	// below refuses the pick.
 	asked := ""
 	if v, _ := pointerValue(values, "/preset"); v != nil {
 		asked, _ = v.(string)
@@ -1035,7 +1058,7 @@ func (s *Service) routePicks(values map[string]any, edits []control.Edit, prior 
 	if canon, ok := config.ResolvePreset(named); ok {
 		named = canon
 	}
-	presetPick := asked != named && !sets("/model/model") && !sets("/model/base_url")
+	presetPick := (asked != named || sets("/preset")) && !sets("/model/model") && !sets("/model/base_url")
 	if presetPick {
 		// The file's own choice of model and of where it is reached goes,
 		// by the rule `eagent presets use` and a session's pick have
@@ -1151,7 +1174,8 @@ func (s *Service) routePicks(values map[string]any, edits []control.Edit, prior 
 	walk("/model", &prior.Model, &afterMain, 0)
 	walk("/summarizer/model", &summarizer, &afterSummarizer, 0)
 	for _, r := range routes {
-		// set holds the fields the proposal names, which keep its values.
+		// set holds the fields the proposal sets, which keep its values
+		// (one it unsets takes what the pick gives, like one it leaves).
 		// Setting or unsetting a model or an address is a pick: the route
 		// is reached at what results, and the rest of it must match. A
 		// route the edit leaves with no field of its own in the file is the
@@ -1159,7 +1183,7 @@ func (s *Service) routePicks(values map[string]any, edits []control.Edit, prior 
 		set, isPick := map[string]bool{}, false
 		for _, e := range edits {
 			if leaf, ok := strings.CutPrefix(e.Key, r.ptr+"/"); ok && !strings.Contains(leaf, "/") {
-				set[leaf] = true
+				set[leaf] = set[leaf] || e.Op == "set"
 				isPick = isPick || leaf == "model" || leaf == "base_url"
 			}
 		}
