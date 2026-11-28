@@ -161,3 +161,47 @@ func TestTheMainModelsFieldsUnsetLeaveWhatTheFileSaysOfItsFallback(t *testing.T)
 		t.Errorf("the file no longer says the main model has no fallback:\n%s", raw)
 	}
 }
+
+// Finding 7. A preset is chosen, and in the same change the summarizer's
+// own route gets another model with its protocol unset (the pick gives it
+// the new model's). Whether the preset would run whole is decided as for
+// the preset chosen alone: where a part of the main route that stays would
+// send the preset's model somewhere else, the choice is refused and
+// nothing is written. (The summarizer's protocol is missing until the
+// pick has given it, and the check of the preset was skipped for a file
+// that did not load yet: the choice was accepted, and the preset's model
+// was sent to the file's old provider with that provider's key.)
+func TestAPresetChosenBesideAPickOfAnotherRouteIsStillChecked(t *testing.T) {
+	const summarizer = `,"summarizer":{"mode":"dedicated","model":{"protocol":"openai-chat","base_url":"https://api.together.xyz/v1","model":"zai-org/GLM-5.3","api_key_env":"TOGETHER_API_KEY"}}}`
+	edits := []control.Edit{{Op: "set", Key: "/preset", Value: "openai-high"}, {Op: "unset", Key: "/model/model"},
+		{Op: "set", Key: "/summarizer/model/model", Value: "deepseek-ai/DeepSeek-V4.1-Flash-1017"}, {Op: "unset", Key: "/summarizer/model/protocol"}}
+	const glm = `"model":{"model":"zai-org/GLM-5.2"}`
+	for _, c := range []struct {
+		r17Case
+		says string // "" when the choice runs whole and is written
+	}{
+		{r17Case{name: "the file reaches its model at another provider", file: `{` + r17DeepInfra + summarizer, edits: edits}, ""},
+		{r17Case{name: "a grant that may not write the address", file: `{` + r17DeepInfra + summarizer, classes: []string{"preference"}, edits: edits}, "base_url stays https://api.deepinfra.com/v1/openai"},
+		{r17Case{name: "a variable sets the address", file: `{` + glm + summarizer,
+			env: map[string]string{"EAGENT_BASE_URL": "https://api.together.xyz/v1", "EAGENT_API_KEY_ENV": "TOGETHER_API_KEY"}, edits: edits}, "EAGENT_BASE_URL sets it"},
+		{r17Case{name: "the default saved preset names a preset", file: `{"default_config":"mine",` + glm + summarizer, bundle: `{"preset":"glm"}`, edits: edits}, `the saved preset "mine" sets it`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			project, err := r17Apply(t, c.r17Case)
+			raw, _ := os.ReadFile(config.File(project))
+			cfg, _ := config.Load(project, "")
+			if c.says == "" {
+				if own := cfg.Summarizer.Model; err != nil || cfg.Model.Model != "gpt-6-astra" || cfg.Model.BaseURL != "https://api.openai.com/v1" || own == nil || own.Protocol != "openai-chat" {
+					t.Fatalf("got %v; it runs %s @ %s, want the preset whole and the summarizer's route given its protocol:\n%s", err, cfg.Model.Model, cfg.Model.BaseURL, raw)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), c.says) || !strings.Contains(err.Error(), "nothing was changed") {
+				t.Errorf("got %v; want the choice refused. It runs %s @ %s (%s, $%s)", err, cfg.Model.Model, cfg.Model.BaseURL, cfg.Model.Protocol, cfg.Model.APIKeyEnv)
+			}
+			if string(raw) != c.file {
+				t.Errorf("the file was written: %s", raw)
+			}
+		})
+	}
+}

@@ -1114,46 +1114,6 @@ func (s *Service) routePicks(values map[string]any, edits []control.Edit, prior 
 		if dropped {
 			return s.routePicks(values, edits, prior, named, d)
 		}
-		// What then runs must be the preset's route (the defaults', when
-		// the preset was unset), but for what the proposal names. Where a
-		// part that stayed makes it another, nothing is written, as
-		// `eagent presets use` writes nothing: the settings would name a
-		// preset whose model runs at another address or with another key.
-		if err == nil {
-			want := config.Defaults()
-			if canon, ok := config.ResolvePreset(asked); ok {
-				config.Presets[canon](&want)
-			}
-			var parts []string
-			for _, f := range []struct{ leaf, now, want string }{
-				{"model", after.Model.Model, want.Model.Model},
-				{"base_url", strings.TrimRight(after.Model.BaseURL, "/"), strings.TrimRight(want.Model.BaseURL, "/")},
-				{"protocol", after.Model.Protocol, want.Model.Protocol},
-				{"api_key_env", after.Model.APIKeyEnv, want.Model.APIKeyEnv},
-			} {
-				if f.now == f.want || sets("/model/"+f.leaf) {
-					continue
-				}
-				why := "set outside the project file"
-				if name, ok := config.EnvOverrides()["/model/"+f.leaf]; ok {
-					why = name + " sets it"
-				} else if _, own := pointerValue(values, "/model/"+f.leaf); own {
-					if why = locked["/model/"+f.leaf]; why == "" {
-						why = "this change may not write it"
-					}
-				} else if after.Name != "" {
-					why = fmt.Sprintf("the saved preset %q sets it", after.Name)
-				}
-				parts = append(parts, fmt.Sprintf("%s stays %s (%s)", f.leaf, f.now, why))
-			}
-			if len(parts) > 0 {
-				chosen := fmt.Sprintf("the preset %s (%s @ %s) would not run as it is", asked, want.Model.Model, want.Model.BaseURL)
-				if asked == "" {
-					chosen = fmt.Sprintf("the defaults (%s @ %s) would not run as they are", want.Model.Model, want.Model.BaseURL)
-				}
-				return &pickRefused{fmt.Sprintf("eagent's %s, so %s; nothing was changed", strings.Join(parts, ", and its "), chosen)}
-			}
-		}
 	}
 	summarizer := prior.Summarizer.Route(prior.Model)
 	if prior.Summarizer.Model == nil {
@@ -1264,6 +1224,59 @@ func (s *Service) routePicks(values map[string]any, edits []control.Edit, prior 
 		}
 		if picked.ReasoningEffort != r.after.ReasoningEffort {
 			give("reasoning_effort", picked.ReasoningEffort)
+		}
+	}
+	if !presetPick {
+		return nil
+	}
+	// What then runs must be the preset's route (the defaults', when
+	// the preset was unset), but for what the proposal names. Where a
+	// part that stayed makes it another, nothing is written, as
+	// `eagent presets use` writes nothing: the settings would name a
+	// preset whose model runs at another address or with another key.
+	// It is read here, with what the picks above gave: a route whose
+	// protocol the proposal unset beside a pick of its model does not
+	// load until then.
+	if raw, err = json.Marshal(values); err != nil {
+		return err
+	}
+	file = nil
+	if err = json.Unmarshal(raw, &file); err != nil {
+		return err
+	}
+	if after, err = config.LoadBundleWithFile(s.Project, s.Preset, s.Bundle, file); err == nil {
+		want := config.Defaults()
+		if canon, ok := config.ResolvePreset(asked); ok {
+			config.Presets[canon](&want)
+		}
+		var parts []string
+		for _, f := range []struct{ leaf, now, want string }{
+			{"model", after.Model.Model, want.Model.Model},
+			{"base_url", strings.TrimRight(after.Model.BaseURL, "/"), strings.TrimRight(want.Model.BaseURL, "/")},
+			{"protocol", after.Model.Protocol, want.Model.Protocol},
+			{"api_key_env", after.Model.APIKeyEnv, want.Model.APIKeyEnv},
+		} {
+			if f.now == f.want || sets("/model/"+f.leaf) {
+				continue
+			}
+			why := "set outside the project file"
+			if name, ok := config.EnvOverrides()["/model/"+f.leaf]; ok {
+				why = name + " sets it"
+			} else if _, own := pointerValue(values, "/model/"+f.leaf); own {
+				if why = locked["/model/"+f.leaf]; why == "" {
+					why = "this change may not write it"
+				}
+			} else if after.Name != "" {
+				why = fmt.Sprintf("the saved preset %q sets it", after.Name)
+			}
+			parts = append(parts, fmt.Sprintf("%s stays %s (%s)", f.leaf, f.now, why))
+		}
+		if len(parts) > 0 {
+			chosen := fmt.Sprintf("the preset %s (%s @ %s) would not run as it is", asked, want.Model.Model, want.Model.BaseURL)
+			if asked == "" {
+				chosen = fmt.Sprintf("the defaults (%s @ %s) would not run as they are", want.Model.Model, want.Model.BaseURL)
+			}
+			return &pickRefused{fmt.Sprintf("eagent's %s, so %s; nothing was changed", strings.Join(parts, ", and its "), chosen)}
 		}
 	}
 	return nil
