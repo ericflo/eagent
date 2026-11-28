@@ -802,10 +802,18 @@ func (c *Client) Complete(ctx context.Context, in Request, obs *Observer) (*Resp
 		}
 		resp, err := c.once(callCtx, req, obs)
 		var ae *APIError
-		// A request too large may be so for its text alone: the pictures
-		// it leaves out are held, and written down as refused only when
-		// the call goes through without them.
-		var held []string
+		// What a refusal over pictures shows is kept only once the
+		// provider answers something else with them left out; a retry
+		// refused over pictures again, or one that gets no answer, shows
+		// nothing (the words may name a picture and mean another limit).
+		// bad are the pictures the provider refused for themselves,
+		// written down as refused when the call then goes through or
+		// fails for another reason. held are those left out of a request
+		// too large, which may be so for its text alone: written down
+		// only when the call goes through. found is this call taking the
+		// model for text-only.
+		var bad, held []string
+		found := false
 		if err != nil && hasImages(req) && errors.As(err, &ae) && (ae.RejectsImages() || ae.Status == 413) && !ae.tooLong() {
 			if ae.badImage() || tooLarge(err) {
 				// A picture was refused (undecodable, too big for a limit
@@ -817,37 +825,39 @@ func (c *Client) Complete(ctx context.Context, in Request, obs *Observer) (*Resp
 				if c.OnRetry != nil {
 					c.OnRetry(attempt, fmt.Errorf("%s refused a picture (%s); sending the text in its place", c.Endpoint.Model, shortBody(ae.Body, 160)), 0)
 				}
-				if out := c.images.about(req, false); tooLarge(err) {
-					held, req = out, req.WithRefused(out)
+				out := c.images.about(req, false)
+				if tooLarge(err) {
+					held = out
 				} else {
-					c.images.refuse(out)
+					bad = out
 				}
-				req = c.images.leaveOut(req)
+				req = c.images.leaveOut(req.WithRefused(out))
 				obs.reset()
 				resp, err = c.once(callCtx, req, obs)
 				if err != nil && hasImages(req) && errors.As(err, &ae) && (ae.RejectsImages() || ae.Status == 413) && !ae.tooLong() {
 					if ae.badImage() || tooLarge(err) {
 						// Still refused over pictures: leave them all out.
-						if out := c.images.about(req, true); tooLarge(err) {
-							held, req = append(held, out...), req.WithRefused(out)
+						out := c.images.about(req, true)
+						if tooLarge(err) {
+							held = append(held, out...)
 						} else {
-							c.images.refuse(out)
+							bad = append(bad, out...)
 						}
-						req = c.images.leaveOut(req)
+						req = c.images.leaveOut(req.WithRefused(out))
 					} else {
 						// A text-only model: none held was refused for
 						// itself, and the request renders as later ones do.
 						held = nil
-						if c.rejectsImages.CompareAndSwap(false, true) && c.OnRetry != nil {
+						if found = c.rejectsImages.CompareAndSwap(false, true); found && c.OnRetry != nil {
 							c.OnRetry(attempt, fmt.Errorf("%s does not accept images; sending the text alone", c.Endpoint.Model), 0)
 						}
-						req = withoutImages(c.images.leaveOut(fitImages(in, c.Endpoint.Protocol)))
+						req = withoutImages(c.images.leaveOut(fitImages(in, c.Endpoint.Protocol).WithRefused(bad)))
 					}
 					obs.reset()
 					resp, err = c.once(callCtx, req, obs)
 				}
 			} else {
-				if c.rejectsImages.CompareAndSwap(false, true) && c.OnRetry != nil {
+				if found = c.rejectsImages.CompareAndSwap(false, true); found && c.OnRetry != nil {
 					// A text-only model: say so once and go on without
 					// pictures, on this call and every later one through
 					// this client.
@@ -859,6 +869,7 @@ func (c *Client) Complete(ctx context.Context, in Request, obs *Observer) (*Resp
 			}
 		}
 		if err == nil {
+			c.images.refuse(bad)
 			c.images.refuse(held)
 			c.images.accept(imagePaths(req))
 			resp.RefusedImages = c.images.report()
@@ -870,6 +881,11 @@ func (c *Client) Complete(ctx context.Context, in Request, obs *Observer) (*Resp
 				resp.Model = c.Endpoint.Model
 			}
 			return resp, nil
+		}
+		if errors.As(err, &ae) && !(ae.RejectsImages() && !ae.tooLong()) {
+			c.images.refuse(bad) // it answered something else without them
+		} else if found {
+			c.rejectsImages.CompareAndSwap(true, false)
 		}
 		lastErr = err
 		if ctx.Err() != nil {
