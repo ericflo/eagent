@@ -1,0 +1,210 @@
+package harness
+
+// The eighteenth review, finding 10: a message being typed into an agent
+// that is stopped and then started again under the same name.
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/ericflo/eagent/internal/event"
+	"github.com/ericflo/eagent/internal/relay"
+	"github.com/ericflo/eagent/internal/state"
+	"github.com/ericflo/eagent/internal/store"
+)
+
+// r18Typing starts a session whose agent, Claude, is still taking a
+// message of the user's (mode: "queue", or "after_turn" for one held for
+// the end of its turn) when the test goes on: the typing ends when
+// seat.release is closed. A second agent stands by for a start under the
+// same name, whose launch, like the real one, first clears the spool
+// under that name. It returns the message's id and where it is in the
+// record.
+func r18Typing(t *testing.T, mode string) (rt *Runtime, seat *r17HeldSeat, g *gatedLaunches, done chan int, id string, seq int64) {
+	t.Helper()
+	setFor(t, &oldSendSettle, 50*time.Millisecond)
+	seat = &r17HeldSeat{fakeSeat: newFakeSeat("one"), entered: make(chan string, 1), release: make(chan struct{})}
+	seat.spool = func() string { return filepath.Join(rt.sess.Path, "relays", "claude", "after_turn") }
+	g = useGatedLaunches(t, []relaySeat{seat, newFakeSeat("two")}, nil)
+	gated := launchRelay
+	setFor(t, &launchRelay, func(spec relay.Spec, innerID string, resume bool) (relaySeat, relay.Started, error) {
+		list, _ := os.ReadDir(spec.Spool)
+		for _, e := range list {
+			_ = os.Remove(filepath.Join(spec.Spool, e.Name()))
+		}
+		return gated(spec, innerID, resume)
+	})
+	t.Setenv("EAGENT_TEST_KEY", "x")
+	relayAgentHomes(t)
+	var err error
+	rt, err = New(testConfig("http://127.0.0.1:1"), Options{Project: t.TempDir(), Relay: "claude", Interactive: true}, &fakeUI{input: make(chan string, 16)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	done = make(chan int, 1)
+	ended := make(chan struct{})
+	go func() { done <- rt.Run(ctx); close(ended) }()
+	t.Cleanup(func() {
+		// The session is over before its project folder is removed.
+		cancel()
+		select {
+		case <-ended:
+		case <-time.After(20 * time.Second):
+			t.Error("the session did not stop")
+		}
+	})
+	rt.sync(func() {
+		rt.st.Relays["claude"].State = "working"
+		d := event.UserMessageData{Text: "then run the linter", Delivery: mode}
+		ev := rt.append(event.New(event.UserMessage, event.ActorUser, d))
+		seq = ev.Seq
+		if rel, _ := rt.routeUserMessage(d); rel != nil {
+			rt.forwardUserMessage(rel, ev.Seq, d)
+		}
+	})
+	select {
+	case id = <-seat.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the message was never being typed")
+	}
+	return rt, seat, g, done, id, seq
+}
+
+// r18StopThenStart stops Claude and starts it again under its name: a
+// restart, which continues its conversation, or a start of a new one.
+func r18StopThenStart(t *testing.T, rt *Runtime, g *gatedLaunches, again string) {
+	t.Helper()
+	agent := func(what string, cond func(*state.Relay) bool) {
+		t.Helper()
+		waitFor(t, what, func() (ok bool) {
+			rt.sync(func() { ok = cond(rt.st.Relays["claude"]) })
+			return ok
+		})
+	}
+	tool := func(name string, args map[string]any) <-chan string {
+		out := make(chan string, 1)
+		go func() {
+			text, _ := rt.relayTool(name, argStr(args), argNum(args), argList(args), false)
+			out <- text
+		}()
+		return out
+	}
+	recv(t, tool("relay_control", map[string]any{"action": "stop", "reason": "the user stopped it"}), "the stop")
+	agent("the stop recorded", func(rel *state.Relay) bool { return rel.Ended })
+	g.release <- struct{}{}
+	if again == "restart" {
+		recv(t, tool("relay_control", map[string]any{"action": "restart"}), "the restart")
+	} else {
+		recv(t, tool("relay_start", map[string]any{"profile": "claude"}), "the start")
+	}
+	agent("the agent started again", func(rel *state.Relay) bool { return !rel.Ended && rel.State != "exited" })
+}
+
+// A message is being typed into the agent when the user stops it, the
+// agent is started again under its name, and the user quits before that
+// typing has ended. The agent that runs now never waited on the message,
+// so no seat a resume attaches will confirm it: the session's end records
+// how it went, dated at the agent's last news. (Nothing was recorded: an
+// agent runs under the name. The message stayed "waiting" for good, and
+// eagent was refused when it tried to send it again: "already on its
+// way".)
+func TestAMessageTypedIntoAnAgentStoppedAndStartedAgainHasAnOutcomeWhenTheSessionEnds(t *testing.T) {
+	for _, c := range []struct {
+		name, mode, again string
+		want              state.SendOutcome
+	}{
+		{"typed whole, the agent restarted", "queue", "restart", state.SendUnconfirmed},
+		{"typed whole, a new agent started", "queue", "start", state.SendUnconfirmed},
+		{"held for the end of the turn, the agent restarted", "after_turn", "restart", state.SendNotSent},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			rt, seat, g, done, id, _ := r18Typing(t, c.mode)
+			r18StopThenStart(t, rt, g, c.again)
+			rt.sync(func() { rt.beginShutdown("quit", 0) })
+			// The typing ends once the loop takes nothing more.
+			waitFor(t, "the loop's end", func() bool { return !rt.enqueue(func() {}) })
+			closed := time.Now()
+			close(seat.release)
+			select {
+			case <-done:
+			case <-time.After(20 * time.Second):
+				t.Fatal("the session did not end")
+			}
+			evs, err := store.Read(rt.sess.Path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			st := state.Replay(evs)
+			rel := st.Relays["claude"]
+			if rel == nil || rel.Ended || rel.State == "exited" {
+				t.Fatalf("setup: no agent runs under the name at the session's end: %+v", rel)
+			}
+			if o := st.SendOutcome(id); o != c.want {
+				t.Errorf("the record a resume reads says of the message: %q, want %q", o, c.want)
+			}
+			if rel.LastEventAt.After(closed) {
+				t.Errorf("the running agent's last news is dated %v after the loop closed: a resume would take what it wrote since as read", rel.LastEventAt.Sub(closed))
+			}
+			var ended bool
+			for _, ev := range evs {
+				var d event.RelayDeliveredData
+				switch {
+				case ev.Type == event.SessionEnd:
+					ended = true
+				case ev.Type == event.RelayDelivered && ev.Decode(&d) == nil && d.ID == id && ended:
+					t.Errorf("its outcome was written after the session's end")
+				}
+			}
+		})
+	}
+}
+
+// A message held for the end of the agent's turn is still being handed
+// over when the user stops the agent, and the agent is started again
+// under its name. The start clears the spool the message waits in, so it
+// takes the message back first: it certainly did not go, and the phone
+// offers to send it again. (The start took back only what a running agent
+// held. The message's file was deleted unread with the rest, and when its
+// hand-over ended it was recorded as unconfirmed, with no way to retry.)
+func TestAHeldMessageOfAStoppedAgentIsTakenBackBeforeAStartClearsItsSpool(t *testing.T) {
+	for _, again := range []string{"restart", "start"} {
+		t.Run(again, func(t *testing.T) {
+			rt, seat, g, _, id, seq := r18Typing(t, "after_turn")
+			spool := seat.spool()
+			if held, _ := filepath.Glob(filepath.Join(spool, "*-"+id+".txt")); len(held) != 1 {
+				t.Fatalf("setup: the message is not held in the spool: %v", held)
+			}
+			r18StopThenStart(t, rt, g, again)
+			close(seat.release)
+			var o state.SendOutcome
+			waitFor(t, "the message's outcome", func() bool {
+				rt.sync(func() { o = rt.st.SendOutcome(id) })
+				return o != state.SendWaiting && o != state.SendHeld
+			})
+			var receipt string
+			rt.sync(func() { receipt = sendsReceipt(rt.st, map[string]int64{id: seq}, seq) })
+			if o != state.SendNotSent || receipt != "failed" {
+				t.Errorf("the message is recorded as %q and the phone shows it as %q; want not sent, failed (which offers to send it again)", o, receipt)
+			}
+			if left, _ := filepath.Glob(filepath.Join(spool, "*"+id+"*")); len(left) != 0 {
+				t.Errorf("the held message is still on disk: %v", left)
+			}
+			var n int
+			rt.sync(func() {
+				for _, ev := range rt.st.Events {
+					var d event.RelayDeliveredData
+					if ev.Type == event.RelayDelivered && ev.Decode(&d) == nil && d.ID == id {
+						n++
+					}
+				}
+			})
+			if n != 1 {
+				t.Errorf("%d outcomes recorded for the message, want one", n)
+			}
+		})
+	}
+}

@@ -666,22 +666,28 @@ func (r *Runtime) beginLaunch(job *relayLaunch, replaces string) {
 	job.replaces = replaces
 	if rel := r.st.Relays[replaces]; replaces != "" && rel != nil && rel.Active() {
 		job.wasActive = true
-		if replaces == job.name {
-			for _, s := range unresolvedSends(r.st, rel) {
-				if s.Mode == "after_turn" {
-					job.spooled = append(job.spooled, s.ID)
-				}
+	}
+	// The launch clears the spool under the agent's name. What the agent
+	// last under that name still holds there for the end of a turn, with
+	// no outcome yet, is taken back first (run) and recorded as not sent:
+	// a running agent's, on a restart, and after a stop the one that was
+	// being handed over as the agent was stopped (settleExited left it to
+	// its typing's end). One left to a switch's brief stays the brief's.
+	if prev := r.st.Relays[job.name]; prev != nil {
+		for _, s := range unresolvedSends(r.st, prev) {
+			if s.Mode == "after_turn" && r.leftToBrief(s.ID) == "" {
+				job.spooled = append(job.spooled, s.ID)
 			}
-			job.tookBack = func(ids []string) {
-				done := make(chan struct{})
-				if !r.enqueue(func() { r.recordTakenBack(replaces, ids); close(done) }) {
-					return // the loop has ended: finish records them (untyped)
-				}
-				select {
-				case <-done:
-				case <-r.closed:
-				case <-time.After(oldSendSettle):
-				}
+		}
+		job.tookBack = func(ids []string) {
+			done := make(chan struct{})
+			if !r.enqueue(func() { r.recordTakenBack(job.name, ids); close(done) }) {
+				return // the loop has ended: finish records them (untyped)
+			}
+			select {
+			case <-done:
+			case <-r.closed:
+			case <-time.After(oldSendSettle):
 			}
 		}
 	}

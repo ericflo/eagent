@@ -1316,27 +1316,37 @@ queued:
 	// agent that was stopped or had exited meanwhile (settleExited left it
 	// to its typing's end): nothing will confirm it, and that is recorded
 	// now, as the loop would have. One a switch's brief carries stays the
-	// brief's. (Where the agent runs, as the record has its name now, a
-	// restart since included, the send waits for the seat a resume
-	// attaches, and nothing is written here for an agent whose transcript
-	// is no longer being read.)
+	// brief's. Where an agent runs under the name now and its record
+	// waits on the send (a restart after an exit keeps what the agent
+	// waited on), the seat a resume attaches confirms it, and nothing is
+	// written here. One started after a stop does not wait on it: its
+	// outcome is written at that agent's last news, not now, as above
+	// (its transcript is no longer being read).
 	r.relays.mu.Lock()
 	var typed []*sendQueue
 	for _, q := range r.relays.queues {
 		if q.typing == "" || q.gone == "" {
 			continue
 		}
-		if rel := r.st.Relays[q.goneRel.Name]; rel != nil && (rel.Ended || rel.State == "exited") {
-			typed = append(typed, q)
+		if rel := r.st.Relays[q.goneRel.Name]; rel != nil && !rel.Ended && rel.State != "exited" {
+			if _, waits := rel.Undelivered[q.typing]; waits {
+				continue
+			}
 		}
+		typed = append(typed, q)
 	}
 	r.relays.mu.Unlock()
 	slices.SortFunc(typed, func(a, b *sendQueue) int { return strings.Compare(a.typing, b.typing) })
 	for _, q := range typed {
 		d, _ := sendRecord(r.st, q.typing)
-		if r.leftToBrief(q.typing) == "" && !r.hasOutcome(q.typing) && !r.takeBack(q.goneRel, q.typing, d.Mode, q.gone) {
-			r.append(goneUnconfirmed(q.goneRel.Name, q.typing, q.gone))
+		if r.leftToBrief(q.typing) != "" || r.hasOutcome(q.typing) || r.takeBack(q.goneRel, q.typing, d.Mode, q.gone) {
+			continue
 		}
+		gone := goneUnconfirmed(q.goneRel.Name, q.typing, q.gone)
+		if rel := r.st.Relays[q.goneRel.Name]; rel != nil && !rel.Ended && rel.State != "exited" {
+			gone.Time = rel.LastEventAt
+		}
+		r.append(gone)
 	}
 	if r.turns.silent.Count > 0 {
 		r.appendDirect(event.New(event.Checks, event.ActorEagent, r.turns.silent))

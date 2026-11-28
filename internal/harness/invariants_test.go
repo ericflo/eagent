@@ -23,6 +23,7 @@ import (
 	"reflect"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -30,6 +31,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/ericflo/eagent/internal/event"
 	"github.com/ericflo/eagent/internal/state"
 	"github.com/ericflo/eagent/internal/store"
 )
@@ -148,6 +150,29 @@ func invAfterRun(r *Runtime) {
 		if n := len(rel.Undelivered) - len(briefedSends(st, rel)); (rel.Ended || rel.State == "exited") && n > 0 {
 			invFail("%s: %d sends are still waiting on %s, which is %s", test, n, name, rel.State)
 		}
+	}
+	// The same for a send whose agent's name another agent has taken since
+	// (a start after a stop): one still without an outcome is waited on
+	// by the agent that runs under the name now.
+	for _, ev := range events {
+		var d event.RelaySendData
+		if ev.Type != event.RelaySend || ev.Decode(&d) != nil {
+			continue
+		}
+		if o := st.SendOutcome(d.ID); o != state.SendWaiting && o != state.SendHeld {
+			continue
+		}
+		name := sendHolder(st, d.ID, d.Name)
+		now := st.Relays[name]
+		if now != nil {
+			if _, waits := now.Undelivered[d.ID]; waits {
+				continue // the check above
+			}
+		}
+		if then := st.RelayAt(d.Name, ev.Seq); then != nil && slices.Contains(briefedSends(st, then), d.ID) {
+			continue
+		}
+		invFail("%s: a send to %s has no outcome, and the agent under that name does not wait on it", test, name)
 	}
 }
 
