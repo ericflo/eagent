@@ -172,6 +172,12 @@ func TestARouteWrittenWholeCanBeRemovedWhereALayerGivesOne(t *testing.T) {
 				c.Preset = "openai-high"
 				fallback(c)
 			}},
+		{"the fallback, which has an effort of its own, under the preset the file names", "write", "/model/fallback/", "", "",
+			func(c *config.Config) {
+				config.Presets["openai-high"](c)
+				c.Preset = "openai-high"
+				c.Model.Fallback = &config.ModelRoute{Protocol: "openai-responses", BaseURL: "https://openrouter.ai/api/v1", Model: "openai/gpt-6.1-sol", APIKeyEnv: "OPENROUTER_API_KEY", ReasoningEffort: "high"}
+			}},
 		{"the fallback, under a preset a variable names", "pin", "/model/fallback/", "EAGENT_PRESET", "openai-high", fallback},
 		{"the fallback, under a saved preset that names a preset", "pin", "/model/fallback/", "EAGENT_CONFIG", "names-a-preset", fallback},
 		{"the fallback, under a saved preset that has one", "write", "/model/fallback/", "EAGENT_CONFIG", "has-a-fallback", fallback},
@@ -408,6 +414,48 @@ func TestAFallbackWrittenWholeCanBeRemovedInTwoChanges(t *testing.T) {
 	}
 	if err := tryApply(t, s, control.Edit{Op: "set", Key: "/preset", Value: "glm"}); err != nil {
 		t.Errorf("a preset without a fallback can no longer be chosen: %v", err)
+	}
+}
+
+// And when its last value goes by a pick. The fallback is at the preset's
+// address with a model of its own; the app unsets where it is reached
+// first, then the model. The window the file named was the old model's
+// and goes with that pick (a window follows the model), which leaves the
+// route with nothing: it goes in that same change, and a later change of
+// something else changes nothing of the fallback. (Its nulls stayed until
+// the next change of anything, which then removed it: the preset's
+// fallback ran with no effort and no ceiling in between.)
+func TestAFallbackWrittenWholeGoesWhenAPickTakesItsLastValue(t *testing.T) {
+	project := r19Project(t, "write", func(c *config.Config) {
+		config.Presets["openai-high"](c)
+		c.Preset = "openai-high"
+		c.Model.Fallback = &config.ModelRoute{Protocol: "openai-responses", BaseURL: "https://openrouter.ai/api/v1", Model: "openai/gpt-6.1-sol", APIKeyEnv: "OPENROUTER_API_KEY", ContextTokens: 1_050_000}
+	})
+	t.Setenv("OPENROUTER_API_KEY", "x")
+	s := &Service{Project: project}
+	if err := tryApply(t, s,
+		control.Edit{Op: "unset", Key: "/model/fallback/base_url"},
+		control.Edit{Op: "unset", Key: "/model/fallback/protocol"},
+		control.Edit{Op: "unset", Key: "/model/fallback/api_key_env"}); err != nil {
+		t.Fatalf("setup: %v", err)
+	}
+	if err := tryApply(t, s, control.Edit{Op: "unset", Key: "/model/fallback/model"}); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := os.ReadFile(config.File(project))
+	values, _ := fileValues(string(raw))
+	if v, written := pointerValue(values, "/model/fallback"); written {
+		t.Errorf("the file still holds %v there", v)
+	}
+	was, err := config.Load(project, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tryApply(t, s, control.Edit{Op: "set", Key: "/tick_seconds", Value: float64(30)}); err != nil {
+		t.Fatal(err)
+	}
+	if now, err := config.Load(project, ""); err != nil || !reflect.DeepEqual(now.Model.Fallback, was.Model.Fallback) {
+		t.Errorf("a change of something else changed the fallback from %+v to %+v (%v)", was.Model.Fallback, now.Model.Fallback, err)
 	}
 }
 
