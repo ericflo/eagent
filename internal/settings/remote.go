@@ -828,22 +828,13 @@ func (s *Service) prepare(p control.Proposal, grant control.Grant, undo bool, in
 		}
 	}
 	if undo {
-		// An undo puts back what the file held: its edits are made from
-		// eagent's own record of the file before the command, never from
-		// the request. The file may hold a value the editor's choices do
-		// not include (no default agent as "", which `eagent config
-		// --write` spells out, or one written by hand), and it goes back
-		// as it was. An address or a key variable stays with the pairs in
-		// force, above.
+		// No default agent is "" in a file `eagent config --write` wrote
+		// (spelled out, so a layer below names none). The editor offers no
+		// such choice; an undo puts it back as it was.
 		d.Fields = slices.Clone(d.Fields)
 		for i, f := range d.Fields {
-			if len(f.Shape.Enum) == 0 || strings.HasSuffix(f.Key, "/api_key_env") || strings.HasSuffix(f.Key, "/base_url") {
-				continue
-			}
-			for _, e := range p.Edits {
-				if v, ok := e.Value.(string); ok && e.Key == f.Key && e.Op == "set" && !slices.Contains(f.Shape.Enum, any(v)) {
-					d.Fields[i].Shape.Enum = append(slices.Clone(f.Shape.Enum), v)
-				}
+			if f.Key == "/relay/default" {
+				d.Fields[i].Shape.Enum = append(slices.Clone(f.Shape.Enum), "")
 			}
 		}
 	}

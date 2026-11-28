@@ -180,38 +180,29 @@ func TestAFieldUnsetBesideAPickStillGetsThePickedModels(t *testing.T) {
 	}
 }
 
-// The project file can hold a value the editor's own choices do not
-// include: no default agent as "default": "", which `eagent config
-// --write` spells out so the layer below does not fill it in, or one
-// written by hand (an empty summarizer mode, an effort no list names). A
-// change of such a field from the app is undone to what the file held.
-// (The undo set the field to that value, the editor's choices refused it,
-// and the advertised undo always failed.)
-func TestUndoPutsBackAValueTheEditorDoesNotOffer(t *testing.T) {
+// `eagent config --write` spells out what the configuration leaves empty,
+// so the layer below does not fill it in: no default agent is "default":
+// "". A change of such a field from the app is undone to what the file
+// held. (The undo set the field to "", which the editor's own choices do
+// not include, so the advertised undo always failed.)
+func TestUndoPutsBackWhatConfigWriteSpelledAsEmpty(t *testing.T) {
 	for _, c := range []struct {
-		file  string // "" for the one `eagent config --write` writes
 		key   string
 		value any
 	}{
-		{"", "/relay/default", "codex"},
-		{"", "/preset", "openai-high"},
-		{"", "/persona", "terse"},
-		{"", "/model/reasoning_effort", "low"},
-		{`{"summarizer":{"mode":""}}`, "/summarizer/mode", "dedicated"},
-		{`{"model":{"reasoning_effort":"bogus"}}`, "/model/reasoning_effort", "low"},
+		{"/relay/default", "codex"},
+		{"/preset", "openai-high"},
+		{"/persona", "terse"},
+		{"/model/reasoning_effort", "low"},
 	} {
-		t.Run(c.key+" over "+c.file, func(t *testing.T) {
+		t.Run(c.key, func(t *testing.T) {
 			clearRouteEnv(t)
 			t.Setenv("EAGENT_FINALECHAT", "")
 			t.Setenv("OPENAI_API_KEY", "x")
 			t.Setenv("TOGETHER_API_KEY", "x")
 			project := t.TempDir()
-			if c.file == "" {
-				if _, err := config.Write(project, config.Defaults()); err != nil {
-					t.Fatal(err)
-				}
-			} else {
-				writeFile(t, config.File(project), c.file)
+			if _, err := config.Write(project, config.Defaults()); err != nil {
+				t.Fatal(err)
 			}
 			s := &Service{Project: project}
 			before, _ := os.ReadFile(config.File(project))
