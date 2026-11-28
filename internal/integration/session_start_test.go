@@ -321,17 +321,22 @@ func TestSessionStartPassesARelayProfileAndAllowsAnEmptyBrief(t *testing.T) {
 func TestSpawnCommandCarriesTheAgentPicks(t *testing.T) {
 	project := t.TempDir()
 	// A relay's model and effort reach the detached process as flags.
-	cmd, _ := spawnCommand(project, SessionRequest{Prompt: "go", Relay: "claude", RelayModel: "sonnet", RelayEffort: "high"}, filepath.Join(project, "announce"))
-	if !strings.Contains(strings.Join(cmd.Args, " "), "--relay claude --relay-model sonnet --relay-effort high") {
-		t.Fatalf("relay args = %v", cmd.Args)
+	args := spawnArgs(project, SessionRequest{Prompt: "go", Relay: "claude", RelayModel: "sonnet", RelayEffort: "high"})
+	if !strings.Contains(strings.Join(args, " "), "--relay claude --relay-model sonnet --relay-effort high") {
+		t.Fatalf("relay args = %v", args)
 	}
 	// The prompt is the last argument, after "--": a bullet or a command's
 	// name is still the first message.
 	for _, prompt := range []string{"- fix login", "help", "--version"} {
-		cmd, _ := spawnCommand(project, SessionRequest{Prompt: prompt}, filepath.Join(project, "announce"))
-		if n := len(cmd.Args); n < 2 || cmd.Args[n-2] != "--" || cmd.Args[n-1] != prompt {
-			t.Fatalf("args for %q = %v", prompt, cmd.Args)
+		args := spawnArgs(project, SessionRequest{Prompt: prompt})
+		if n := len(args); n < 2 || args[n-2] != "--" || args[n-1] != prompt {
+			t.Fatalf("args for %q = %v", prompt, args)
 		}
+	}
+	// The process started is eagent, and a test binary is not: it starts
+	// no copy of itself.
+	if cmd, err := spawnCommand(project, SessionRequest{Prompt: "go"}, filepath.Join(project, "announce")); err == nil {
+		t.Fatalf("a test binary would start itself as a session: %v", cmd.Args)
 	}
 }
 

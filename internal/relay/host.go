@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"testing"
 	"time"
 )
 
@@ -57,9 +58,12 @@ type Listed struct {
 // user's own terminal sessions (including ones named "eagent-…" by hand).
 const Prefix = "eagent-relay-"
 
+// liveSocket is the tmux socket of the eagent a person runs.
+const liveSocket = "eagent"
+
 // Socket is the private tmux socket eagent's relays run on (a variable so
 // tests use their own).
-var Socket = "eagent"
+var Socket = liveSocket
 
 // Detect returns the host for a profile's preference: tmux when installed
 // (or asked for), otherwise screen.
@@ -107,11 +111,54 @@ func (Tmux) Name() string { return "tmux" }
 // output pipes are abandoned soon after even if a child keeps them open.
 // A wedged tmux server or a git credential prompt otherwise wedges the
 // session that called it.
+//
+// Every program eagent runs for a relay is made here, so this is also
+// where a test binary is kept to its own (offLimits).
 func bounded(timeout time.Duration, name string, args ...string) (*exec.Cmd, context.CancelFunc) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.WaitDelay = pipeWait
+	if cmd.Err == nil {
+		cmd.Err = offLimits(cmd.Path, args)
+	}
 	return cmd, cancel
+}
+
+// screenDirAtStart is the folder screen keeps its sessions in for the
+// person running this process, if they set one.
+var screenDirAtStart = os.Getenv("SCREENDIR")
+
+// offLimits is why a test binary does not run a program: nil outside one.
+// A test reaches nothing of the person running it. Tests that started a
+// session by way of the real code used to start a real agent on that
+// person's live socket, signed in as them, and nothing stopped it when
+// the test ended. What a test binary runs: a stand-in the test put under
+// the temp directory, tmux on a socket the test named, and screen in a
+// folder (SCREENDIR) the test named. A test of the real agents says so
+// with EAGENT_LIVE_RELAY=1, and still keeps to its own socket.
+func offLimits(program string, args []string) error {
+	if !testing.Testing() {
+		return nil
+	}
+	if abs, err := filepath.Abs(program); err == nil {
+		program = abs
+	}
+	tmp, _ := filepath.Abs(os.TempDir())
+	switch name := filepath.Base(program); {
+	case strings.HasPrefix(program, tmp+string(filepath.Separator)):
+		return nil
+	case name == "tmux":
+		if len(args) > 1 && args[0] == "-L" && args[1] != liveSocket {
+			return nil
+		}
+	case name == "screen":
+		if dir := os.Getenv("SCREENDIR"); dir != "" && dir != screenDirAtStart {
+			return nil
+		}
+	case os.Getenv("EAGENT_LIVE_RELAY") == "1":
+		return nil
+	}
+	return fmt.Errorf("a test binary does not run %s: it runs a stand-in under its temp directory, tmux on a socket of its own, or screen in a SCREENDIR of its own", program)
 }
 
 // pipeWait is how long a helper command's output is waited for once the

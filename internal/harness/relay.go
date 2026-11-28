@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -2278,18 +2277,7 @@ const maxRecordedReport = 1 << 20
 var keysSettle = 700 * time.Millisecond
 
 // upgradeAgent runs the agent CLI's own updater.
-var upgradeAgent = func(agent string) (string, error) {
-	argv, err := relay.UpgradeCommand(agent)
-	if err != nil {
-		return "", err
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
-	cmd.WaitDelay = 5 * time.Second // an updater child that keeps the output open
-	out, err := cmd.CombinedOutput()
-	return strings.TrimSpace(string(out)), err
-}
+var upgradeAgent = relay.Upgrade
 
 func lastLine(s string) string {
 	s = strings.TrimSpace(s)

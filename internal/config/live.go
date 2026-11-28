@@ -62,7 +62,7 @@ type LiveResult struct {
 
 var (
 	liveMu       sync.Mutex
-	liveHTTP     = &http.Client{Timeout: 10 * time.Second, CheckRedirect: netx.SameOriginRedirects}
+	liveHTTP     = &http.Client{Timeout: 10 * time.Second, Transport: netx.Transport(), CheckRedirect: netx.SameOriginRedirects}
 	liveProbe    = probeProviderHTTP // replaced in tests
 	liveMaxBytes = 8 << 20
 )

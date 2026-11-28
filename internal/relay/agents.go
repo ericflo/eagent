@@ -273,6 +273,19 @@ func UpgradeCommand(agent string) ([]string, error) {
 	return []string{a.Binary(), "update"}, nil
 }
 
+// Upgrade runs the agent CLI's own updater and returns what it printed.
+func Upgrade(agent string) (string, error) {
+	argv, err := UpgradeCommand(agent)
+	if err != nil {
+		return "", err
+	}
+	cmd, cancel := bounded(5*time.Minute, argv[0], argv[1:]...)
+	defer cancel()
+	cmd.WaitDelay = 5 * time.Second // an updater child that keeps the output open
+	out, err := cmd.CombinedOutput()
+	return strings.TrimSpace(string(out)), err
+}
+
 // ---- shared helpers -------------------------------------------------------------
 
 // claimed holds transcripts already followed by a relay in this process, so

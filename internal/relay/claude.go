@@ -78,9 +78,9 @@ func (claudeAgent) dialogs() []dialog {
 // prepare sets up the Stop hook: this binary, reading the relay's spool.
 func (claudeAgent) prepare(spec *Spec, stateDir string) error {
 	spec.Spool = filepath.Join(stateDir, "after_turn")
-	// Only an eagent binary has the relay-hook command (not a test
-	// binary); without the hook, held messages are typed instead.
-	if exe, err := os.Executable(); err == nil && strings.HasPrefix(filepath.Base(exe), "eagent") {
+	// Only eagent has the relay-hook command (a test binary does not);
+	// without the hook, held messages are typed instead.
+	if exe, err := Self(); err == nil {
 		spec.Hook = ShellQuote(exe) + " relay-hook " + ShellQuote(spec.Spool)
 		// The same command at SessionStart records the session Claude is
 		// on (a new one after /clear), which the seat follows (poll).

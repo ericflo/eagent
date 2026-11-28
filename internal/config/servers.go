@@ -366,7 +366,7 @@ func NormalizeServerURL(raw string) (candidates []string, hintProtocol string, e
 	return candidates, hintProtocol, nil
 }
 
-var probeHTTPClient = &http.Client{Timeout: 6 * time.Second, CheckRedirect: netx.SameOriginRedirects}
+var probeHTTPClient = &http.Client{Timeout: 6 * time.Second, Transport: netx.Transport(), CheckRedirect: netx.SameOriginRedirects}
 
 // ProbeServer connects to any user-supplied model server URL, queries its
 // /models endpoint (plus optional server metadata such as LM Studio's

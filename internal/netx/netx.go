@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"sync"
 	"syscall"
+	"testing"
 	"time"
 )
 
@@ -27,8 +28,37 @@ var transport = sync.OnceValue(func() http.RoundTripper {
 	// later, and a request sent on it waits that long. Pinging idle HTTP/2
 	// connections finds it in under a minute.
 	t.HTTP2 = &http.HTTP2Config{SendPingTimeout: 30 * time.Second, PingTimeout: 15 * time.Second}
+	if testing.Testing() {
+		// A test binary reaches nothing but this machine, whatever keys
+		// and tokens the person running it has: no model provider, no
+		// FinaleChat, no proxy. Its servers are httptest's, on loopback.
+		dial := t.DialContext
+		if dial == nil {
+			dial = (&net.Dialer{}).DialContext
+		}
+		t.Proxy = nil
+		t.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if err := offMachine(addr); err != nil {
+				return nil, err
+			}
+			return dial(ctx, network, addr)
+		}
+	}
 	return t
 })
+
+// offMachine is why a test binary does not connect to addr ("host:port"):
+// nil for this machine's own loopback addresses.
+func offMachine(addr string) error {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		host = addr
+	}
+	if ip := net.ParseIP(host); host == "localhost" || ip != nil && ip.IsLoopback() {
+		return nil
+	}
+	return errors.New("a test binary connects only to this machine, not to " + host)
+}
 
 // Transport is the shared HTTP transport: the default one, plus HTTP/2
 // health pings. It is created on first use.

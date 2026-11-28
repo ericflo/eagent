@@ -101,10 +101,17 @@ func startSession(ctx context.Context, project string, req SessionRequest) (Sess
 
 // spawnCommand builds the detached eagent process; tests substitute it.
 var spawnCommand = func(project string, req SessionRequest, announce string) (*exec.Cmd, error) {
-	exe, err := os.Executable()
+	exe, err := relay.Self()
 	if err != nil {
 		return nil, err
 	}
+	cmd := exec.Command(exe, spawnArgs(project, req)...)
+	cmd.Env = append(os.Environ(), AnnounceEnv+"="+announce)
+	return cmd, nil
+}
+
+// spawnArgs is the detached session's command line.
+func spawnArgs(project string, req SessionRequest) []string {
 	args := []string{"-C", project, "-p"}
 	if req.Dir != "" {
 		args = append(args, "--cwd", req.Dir)
@@ -118,12 +125,9 @@ var spawnCommand = func(project string, req SessionRequest, announce string) (*e
 			args = append(args, "--relay-effort", req.RelayEffort)
 		}
 	}
-	env := append(os.Environ(), AnnounceEnv+"="+announce)
 	// "--": the prompt is the session's first message, word for word, even
 	// when it starts with "-" or is the name of a command.
-	cmd := exec.Command(exe, append(args, "--", req.Prompt)...)
-	cmd.Env = env
-	return cmd, nil
+	return append(args, "--", req.Prompt)
 }
 
 // spawnDetachedSession is the starter when no long-lived host registered

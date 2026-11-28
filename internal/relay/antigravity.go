@@ -79,11 +79,16 @@ func (antigravityAgent) dialogs() []dialog {
 }
 
 func (antigravityAgent) prepare(spec *Spec, stateDir string) error {
-	exe, err := os.Executable()
+	spec.StatusFile = filepath.Join(stateDir, "agy-status.json")
+	// Only eagent has the relay-agy-status command (a test binary does
+	// not, and its stand-in agents show no status line).
+	exe, err := Self()
+	if err == ErrTestBinary {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
-	spec.StatusFile = filepath.Join(stateDir, "agy-status.json")
 	spec.Hook = ShellQuote(exe) + " relay-agy-status " + ShellQuote(spec.StatusFile)
 	return nil
 }

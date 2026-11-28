@@ -214,8 +214,12 @@ func Launch(spec Spec, innerID string, resume bool) (*Seat, Started, error) {
 		innerID = a.chooseID()
 	}
 	argv, _ := launchCommand(a, spec, innerID, resume)
-	if _, err := exec.LookPath(argv[0]); err != nil {
+	program, err := exec.LookPath(argv[0])
+	if err != nil {
 		return nil, Started{}, fmt.Errorf("%s is not installed (not on PATH)", argv[0])
+	}
+	if err := offLimits(program, nil); err != nil {
+		return nil, Started{}, err
 	}
 	target := Target(spec.Session, spec.Name)
 	if host.Alive(target) {
