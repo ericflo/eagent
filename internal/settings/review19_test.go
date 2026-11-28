@@ -1,0 +1,163 @@
+package settings
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/ericflo/eagent/internal/config"
+	control "github.com/ericflo/eagent/internal/protocol/control"
+	"github.com/ericflo/eagent/internal/relay"
+)
+
+// The nineteenth review, findings 6 to 9.
+
+// r19Project is a project whose file was written whole by `eagent config
+// --write` (how "write") or by the local editor's pinned save ("pin"),
+// with cfg as its configuration. Such a file spells what it leaves empty:
+// inside every route, "fallback": null among others.
+func r19Project(t *testing.T, how string, edit func(*config.Config)) string {
+	t.Helper()
+	relay.OfflineCatalogs()
+	clearRouteEnv(t)
+	t.Setenv("EAGENT_FINALECHAT", "")
+	for _, key := range []string{"OPENAI_API_KEY", "TOGETHER_API_KEY", "ANTHROPIC_API_KEY", "DEEPINFRA_API_KEY"} {
+		t.Setenv(key, "x")
+	}
+	project := t.TempDir()
+	cfg := config.Defaults()
+	edit(&cfg)
+	if how == "pin" {
+		raw, _ := json.Marshal(cfg)
+		if _, err := (&Service{Project: project}).Save(context.Background(), Request{Config: raw, Mode: "pin"}); err != nil {
+			t.Fatal(err)
+		}
+	} else if _, err := config.Write(project, cfg); err != nil {
+		t.Fatal(err)
+	}
+	return project
+}
+
+// r19UnsetAll is what the app sends to remove a route: every field it is
+// shown under prefix, unset.
+func r19UnsetAll(t *testing.T, s *Service, prefix string) []control.Edit {
+	t.Helper()
+	view, err := s.RemoteSnapshot(s.Grant())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var edits []control.Edit
+	for _, f := range view.Descriptor.Fields {
+		if strings.HasPrefix(f.Key, prefix) && f.Writable && f.Unset {
+			edits = append(edits, control.Edit{Op: "unset", Key: f.Key})
+		}
+	}
+	if len(edits) == 0 {
+		t.Fatalf("setup: the app is shown no field under %s", prefix)
+	}
+	return edits
+}
+
+// Finding 6. The project's file was written whole, and the user then
+// removes the main model's fallback in the app, or the summarizer's own
+// model: every field of that route unset. The route goes from the file,
+// as it does from one written by hand. (A written file spells, inside
+// each route, that the route has no fallback of its own. The app has no
+// field for that, so it stayed behind as all that was left of the route:
+// an empty route, which does not load. The change was refused, every
+// time.)
+func TestARouteWrittenWholeCanBeRemovedInTheApp(t *testing.T) {
+	second := config.ModelRoute{Protocol: "openai-chat", BaseURL: "https://api.deepinfra.com/v1/openai", Model: "zai-org/GLM-5.2", APIKeyEnv: "DEEPINFRA_API_KEY"}
+	for _, how := range []string{"write", "pin"} {
+		for _, c := range []struct {
+			name, prefix string
+			edit         func(*config.Config)
+			left         func(config.Config) bool
+		}{
+			{"the fallback", "/model/fallback/",
+				func(c *config.Config) { r := second; c.Model.Fallback = &r },
+				func(c config.Config) bool { return c.Model.Fallback == nil }},
+			{"the summarizer's own model", "/summarizer/model/",
+				func(c *config.Config) {
+					r := second
+					c.Summarizer = config.Summarizer{Mode: config.SummarizerDedicated, Model: &r}
+				},
+				func(c config.Config) bool {
+					return c.Summarizer.Model == nil && c.Summarizer.Mode == config.SummarizerDedicated
+				}},
+		} {
+			t.Run(how+", "+c.name, func(t *testing.T) {
+				project := r19Project(t, how, c.edit)
+				s := &Service{Project: project}
+				before, _ := os.ReadFile(config.File(project))
+				was, err := config.Load(project, "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				edits := r19UnsetAll(t, s, c.prefix)
+				if err := tryApply(t, s, edits...); err != nil {
+					t.Fatalf("removing it is refused: %v", err)
+				}
+				cfg, err := config.Load(project, "")
+				if err != nil {
+					t.Fatalf("the file no longer loads: %v", err)
+				}
+				desired, _ := os.ReadFile(config.File(project))
+				if !c.left(cfg) {
+					t.Fatalf("the route is still there:\n%s", desired)
+				}
+				// And the removal can be undone: the route is back as it was.
+				after, err := s.RemoteSnapshot(s.Grant())
+				if err != nil {
+					t.Fatal(err)
+				}
+				inverse, err := ConfigInverse(control.Proposal{Operation: "settings.apply", SchemaVersion: SchemaVersion, Edits: edits}, string(before), string(desired))
+				if err != nil {
+					t.Fatal(err)
+				}
+				inverse.SchemaVersion, inverse.ExpectedVersion = SchemaVersion, after.Snapshot.Version
+				raw, _, _, err := s.PrepareUndo(inverse, string(before), string(desired), s.Grant())
+				if err != nil {
+					t.Fatalf("the undo %v is refused: %v", inverse.Edits, err)
+				}
+				writeProjectFile(t, project, raw)
+				undone, err := config.Load(project, "")
+				if err != nil {
+					t.Fatalf("the file the undo writes does not load: %v", err)
+				}
+				if !reflect.DeepEqual(undone, was) {
+					t.Errorf("the undo leaves another configuration than there was:\n%s", raw)
+				}
+			})
+		}
+	}
+}
+
+// The main model's route is not one the app removes: each field of it is
+// the file's or a layer's on its own. With every field of it the app shows
+// unset in a file written whole, what that file says of its fallback (it
+// has none, whatever a layer below gives) is still there.
+func TestTheMainModelsFieldsUnsetLeaveWhatTheFileSaysOfItsFallback(t *testing.T) {
+	project := r19Project(t, "write", func(*config.Config) {})
+	s := &Service{Project: project}
+	var edits []control.Edit
+	for _, e := range r19UnsetAll(t, s, "/model/") {
+		if !strings.HasPrefix(e.Key, "/model/fallback/") {
+			edits = append(edits, e)
+		}
+	}
+	if err := tryApply(t, s, edits...); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := os.ReadFile(config.File(project))
+	values, err := fileValues(string(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, written := pointerValue(values, "/model/fallback"); !written || v != nil {
+		t.Errorf("the file no longer says the main model has no fallback:\n%s", raw)
+	}
+}

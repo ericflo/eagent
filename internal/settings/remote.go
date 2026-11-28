@@ -466,6 +466,31 @@ func setPointer(m map[string]any, p string, value any, unset bool) {
 	edit(m, parts)
 }
 
+// dropSpentRoutes removes each optional route above key (a fallback, or
+// the summarizer's own model) that an unset has left without a value. A
+// file written whole (config.Write, a pinned save) spells a route's empty
+// fields as nulls, its own fallback among them, and the app has no field
+// for that one: with every field of the route unset, the nulls are all
+// that is left of it, an empty route that does not load. The main model's
+// route is not one of these: its nulls stand over what a preset gives.
+func dropSpentRoutes(values map[string]any, key string) {
+	for i := strings.LastIndex(key, "/"); i > 0; i = strings.LastIndex(key, "/") {
+		key = key[:i]
+		if key == "/model" || !isRoute(key) {
+			continue
+		}
+		v, _ := pointerValue(values, key)
+		route, ok := v.(map[string]any)
+		spent := ok
+		for _, field := range route {
+			spent = spent && field == nil
+		}
+		if spent {
+			setPointer(values, key, nil, true)
+		}
+	}
+}
+
 // ValidateSavePresetName checks that a user-entered preset name is valid and
 // does not collide with a built-in preset name or alias.
 func ValidateSavePresetName(raw string) (string, error) {
@@ -931,6 +956,9 @@ func (s *Service) prepare(p control.Proposal, grant control.Grant, undo bool, in
 			continue
 		}
 		setPointer(values, e.Key, e.Value, e.Op == "unset")
+		if e.Op == "unset" {
+			dropSpentRoutes(values, e.Key)
+		}
 	}
 	// Picks are compared with the layers the file builds on, which the
 	// summarizer's route above is seeded from: what the environment makes

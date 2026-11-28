@@ -37,6 +37,13 @@ func reversal(order []control.Edit, beforeRaw, desiredRaw string) ([]control.Edi
 	walk = func(a, b any, hadA, hadB bool, ptr string) {
 		am, aObj := a.(map[string]any)
 		bm, bObj := b.(map[string]any)
+		// A null route in a part of the file the command took out (a file
+		// written whole spells, inside each route, that it has no fallback;
+		// the command removed that route): no field writes it, and the
+		// route's fields, put back, stand without it.
+		if !aObj && !bObj && hadA && a == nil && !hadB && isRoute(ptr) {
+			return
+		}
 		if !aObj && !bObj {
 			if hadA != hadB || !reflect.DeepEqual(a, b) {
 				keys = append(keys, ptr)
