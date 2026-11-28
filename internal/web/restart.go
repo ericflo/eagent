@@ -101,18 +101,19 @@ var pendingReply = integration.PendingReply
 
 // restoreHosted brings back the sessions the previous server was hosting
 // when it stopped. The list is used once: a session that cannot come back
-// is not tried again at every start.
-func (s *Server) restoreHosted(ctx context.Context) {
+// is not tried again at every start. It returns the ones it brought back
+// with a reply from the phone, for the reply watcher, which starts after.
+func (s *Server) restoreHosted(ctx context.Context) (resumed []integration.Resumed) {
 	path := hostedFile(s.Project)
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return
+		return nil
 	}
 	_ = os.Remove(path)
 	var list hostedList
 	if err := json.Unmarshal(raw, &list); err != nil {
 		s.logf("could not read the sessions to bring back: %v", err)
-		return
+		return nil
 	}
 	// Reading the threads waits on the network; it gets a bounded time,
 	// and a session whose thread cannot be read is left to the reply
@@ -143,9 +144,13 @@ func (s *Server) restoreHosted(ctx context.Context) {
 			s.logf("session %s could not be brought back: %v", id, err)
 			continue
 		}
+		if reply.ID != "" {
+			resumed = append(resumed, integration.Resumed{Session: info, Reply: reply.ID})
+		}
 		back++
 	}
 	if back > 0 {
 		s.logf("brought back %d session(s) that were running before the restart", back)
 	}
+	return resumed
 }

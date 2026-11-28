@@ -61,7 +61,13 @@ var ErrStopping = errors.New("eagent is stopping")
 // account's event stream and, on connect and every few minutes, sweeps for
 // replies that arrived while nothing was watching. Sessions that are
 // running anywhere are left to their own mirror.
-func StartResumeWatcher(ctx context.Context, project string, host ResumeHost, logf func(string, ...any)) func() {
+//
+// resumed are the sessions the host brought back with a reply from the
+// phone before the watch began (the serve's restore of what the last one
+// ran). They are kept as the ones the watcher resumes itself are
+// (consider): what such a session does not take in before it stops again
+// is looked for once it has stopped.
+func StartResumeWatcher(ctx context.Context, project string, host ResumeHost, logf func(string, ...any), resumed ...Resumed) func() {
 	if finalechat.Disabled() {
 		return func() {}
 	}
@@ -71,6 +77,9 @@ func StartResumeWatcher(ctx context.Context, project string, host ResumeHost, lo
 	ctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	retries := &replyRetries{replies: map[string]pendingReply{}}
+	for _, r := range resumed {
+		retries.keepUntilStopped(r.Session, finalechat.Thread{ExternalID: "eagent:" + r.Session.ID}, finalechat.Message{ID: r.Reply})
+	}
 	go func() {
 		defer close(done)
 		lastError := ""
@@ -94,6 +103,13 @@ func StartResumeWatcher(ctx context.Context, project string, host ResumeHost, lo
 		}
 	}()
 	return func() { cancel(); <-done }
+}
+
+// Resumed is a session brought back with a reply from the phone, by that
+// reply's message id.
+type Resumed struct {
+	Session store.Info
+	Reply   string
 }
 
 // leftToItsRun is the log line for a reply to a session that is running:
@@ -203,7 +219,7 @@ func (w *resumeWatcher) considerHeld(ctx context.Context, thread finalechat.Thre
 			// Said for a reply seen, not for each sweep's look at the
 			// one kept quietly for when the session stops.
 			w.logf(leftToItsRun, sid)
-			w.keepUntilStopped(info, thread, trigger)
+			w.retries.keepUntilStopped(info, thread, trigger)
 		}
 		return
 	}
@@ -307,7 +323,7 @@ func (w *resumeWatcher) considerHeld(ctx context.Context, thread finalechat.Thre
 		// the resume, the reply is that run's mirror's, kept quietly for
 		// when it stops, and nobody is told it could not be resumed.
 		w.logf(leftToItsRun, sid)
-		w.keepUntilStopped(info, thread, m)
+		w.retries.keepUntilStopped(info, thread, m)
 		return
 	}
 	if trigger.ID != "" && trigger.ID != m.ID {
@@ -333,7 +349,7 @@ func (w *resumeWatcher) considerHeld(ctx context.Context, thread finalechat.Thre
 	// What the session does not take in before it stops again (a /quit it
 	// was resumed with ends it before it reads on) is looked for once it
 	// has stopped, as for any reply that reached it while it ran.
-	w.keepUntilStopped(info, thread, m)
+	w.retries.keepUntilStopped(info, thread, m)
 	w.logf("finalechat: session %s resumed with your reply from the phone", sid)
 }
 
@@ -355,22 +371,22 @@ var fetchBudget = 120 * time.Second
 // earliest message it has not taken in, whichever reply brought it up. A
 // watcher that stops forgets it; the reply then waits in its thread for
 // the session's next run, which takes it.
-func (w *resumeWatcher) keepUntilStopped(info store.Info, thread finalechat.Thread, m finalechat.Message) {
+func (r *replyRetries) keepUntilStopped(info store.Info, thread finalechat.Thread, m finalechat.Message) {
 	evs, err := store.Read(info.Path)
 	if err != nil || !ReadPhoneLedger(evs).Keeps {
 		return
 	}
-	w.retries.mu.Lock()
-	defer w.retries.mu.Unlock()
-	if _, kept := w.retries.replies[m.ID]; kept {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, kept := r.replies[m.ID]; kept {
 		return // being retried, or sent twice by the stream
 	}
-	for id, p := range w.retries.replies {
+	for id, p := range r.replies {
 		if !p.told && p.thread.ExternalID == thread.ExternalID {
-			delete(w.retries.replies, id)
+			delete(r.replies, id)
 		}
 	}
-	w.retries.replies[m.ID] = pendingReply{thread: thread, msg: m, since: time.Now()}
+	r.replies[m.ID] = pendingReply{thread: thread, msg: m, since: time.Now()}
 }
 
 // dropKept forgets the replies keepUntilStopped kept for a thread.

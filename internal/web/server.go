@@ -1101,9 +1101,9 @@ func ListenAndServe(ctx context.Context, addr string, s *Server) error {
 	defer restoreStarter()
 	// What the last server was running, back before the reply watcher
 	// starts, so the two never resume the same session.
-	s.restoreHosted(ctx)
+	resumed := s.restoreHosted(ctx)
 	stopConnector := integration.StartConnector(ctx, s.Project, s.logf)
-	stopWatcher := integration.StartResumeWatcher(ctx, s.Project, s, s.logf)
+	stopWatcher := integration.StartResumeWatcher(ctx, s.Project, s, s.logf, resumed...)
 	s.addr = addr
 	// Requests share the server's lifetime, so the browser's live streams
 	// end with it instead of holding shutdown until its timeout.
