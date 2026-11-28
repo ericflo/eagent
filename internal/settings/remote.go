@@ -981,9 +981,6 @@ func (s *Service) prepare(p control.Proposal, grant control.Grant, undo bool, in
 		if err = s.routePicks(values, p.Edits, layers, named, before.Descriptor); err != nil {
 			return
 		}
-		// A pick takes the window the file named for the old model with
-		// it, which can be the last value the fallback had.
-		dropSpentFallback(values)
 	}
 	// No change leaves the file with part of a route for a summarizer that
 	// is dedicated, where it had no such part before (the mode set over a
@@ -1243,6 +1240,9 @@ func (s *Service) routePicks(values map[string]any, edits []control.Edit, prior 
 			give("reasoning_effort", picked.ReasoningEffort)
 		}
 	}
+	// A pick takes the window the file named for the old model with it,
+	// which can be the last value the fallback had.
+	dropSpentFallback(values)
 	if !presetPick {
 		return nil
 	}

@@ -459,6 +459,38 @@ func TestAFallbackWrittenWholeGoesWhenAPickTakesItsLastValue(t *testing.T) {
 	}
 }
 
+// A preset chosen in that same change is still checked. A variable keeps
+// the main model at the old preset's while the app chooses another preset
+// and unsets the fallback's model: the choice is refused, as it is when
+// the fallback is not touched. (The check after the picks read the file
+// with the fallback's nulls still in it; under a preset with no fallback
+// that file does not load, and the check was passed over: the variable's
+// model was then sent to the new preset's provider.)
+func TestAPresetChosenBesideAPickThatTakesTheFallbacksLastValueIsStillChecked(t *testing.T) {
+	project := r19Project(t, "write", func(c *config.Config) {
+		config.Presets["openai-high"](c)
+		c.Preset = "openai-high"
+		c.Model.Fallback = &config.ModelRoute{Protocol: "openai-responses", BaseURL: "https://openrouter.ai/api/v1", Model: "openai/gpt-6.1-sol", APIKeyEnv: "OPENROUTER_API_KEY", ContextTokens: 1_050_000}
+	})
+	t.Setenv("OPENROUTER_API_KEY", "x")
+	t.Setenv("EAGENT_MODEL", "gpt-6-astra")
+	s := &Service{Project: project}
+	if err := tryApply(t, s,
+		control.Edit{Op: "unset", Key: "/model/fallback/base_url"},
+		control.Edit{Op: "unset", Key: "/model/fallback/protocol"},
+		control.Edit{Op: "unset", Key: "/model/fallback/api_key_env"}); err != nil {
+		t.Fatalf("setup: %v", err)
+	}
+	err := tryApply(t, s,
+		control.Edit{Op: "set", Key: "/preset", Value: "glm"},
+		control.Edit{Op: "unset", Key: "/model/model"},
+		control.Edit{Op: "unset", Key: "/model/fallback/model"})
+	if err == nil || !strings.Contains(err.Error(), "EAGENT_MODEL sets it") || !strings.Contains(err.Error(), "nothing was changed") {
+		cfg, _ := config.Load(project, "")
+		t.Errorf("got %v; want the choice refused. It runs %s @ %s", err, cfg.Model.Model, cfg.Model.BaseURL)
+	}
+}
+
 // The undo's own check reads the file the undo would write, without a
 // route it removes. The app picked a main model and added a fallback in
 // one change; the local editor saved the file pinned; the main model's
