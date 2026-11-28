@@ -328,6 +328,9 @@ func (r *Runtime) threadAsked(answered bool) {
 		// is taken for "they still fit" until there is news.
 		k.fails, k.notBefore = 0, time.Time{}
 		r.threadKept()
+		if k.worthy <= k.seen {
+			r.turns.threadDue = false // as after an answer, above
+		}
 		return
 	}
 	k.notBefore = time.Now().Add(min(summaryRetry<<min(k.fails-1, 3), summaryLongGap))

@@ -159,4 +159,5 @@ func TestClosingASeatWhoseAgentExitedWaitsForItsWatcher(t *testing.T) {
 	default:
 		t.Error("Close returned while the watcher was still in its last steps")
 	}
+	s.Close() // closing it again is harmless, as it was
 }

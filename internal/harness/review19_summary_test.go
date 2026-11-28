@@ -87,3 +87,46 @@ func TestATitleSetUnaskedDuringTheClosingWordLeavesNoLookDue(t *testing.T) {
 		t.Errorf("%d looks at the title and summary after the model had set them, a look still marked due at the end: %v; want none", looks, due)
 	}
 }
+
+// eagent is asked about the title and summary three times and says nothing
+// each time; the third silence is taken for "they still fit". The timer
+// for them came due while that third call was out, on news the call had in
+// front of it. Nothing is left to look at, and no look is left marked as
+// due. (One stayed marked: a call of its own followed, with nothing new in
+// it.)
+func TestATimerComingDueDuringTheLastUnansweredAskLeavesNoLookDue(t *testing.T) {
+	coreSummariesOn(t, true)
+	summaryRetry = 10 * time.Millisecond // coreSummariesOn puts it back
+	var rt atomic.Pointer[Runtime]
+	var asks atomic.Int32
+	s := startSession(t, "", func(_ string, msgs []map[string]any) reply {
+		if strings.Contains(lastUserText(msgs), coreThreadAsk) && asks.Add(1) == 1+threadAskAgain {
+			r18TitleComesDue(&rt)
+		}
+		return hold()
+	}, nil)
+	rt.Store(s.rt)
+	s.seat.mu.Lock()
+	s.seat.hang = true
+	s.seat.mu.Unlock()
+	s.type_("run the unit tests")
+	s.waitFor("the third silence taken for \"they still fit\"", func() bool {
+		for _, d := range coreTitles(s.events(event.ThreadTitle)) {
+			if d.By == "summary" && d.Title == "" && d.SeenSeq > 0 {
+				return true
+			}
+		}
+		return false
+	})
+	// A look still due is marked, or already under way as a call.
+	var due bool
+	s.rt.sync(func() { due = s.rt.turns.threadDue })
+	s.waitFor("no call under way", func() bool {
+		var busy bool
+		s.rt.sync(func() { busy = s.rt.turns.busy })
+		return !busy
+	})
+	if n := asks.Load(); due || n != 1+threadAskAgain {
+		t.Errorf("after the third unanswered ask: a look still marked due %v, %d asks in all; want none marked and %d", due, n, 1+threadAskAgain)
+	}
+}
