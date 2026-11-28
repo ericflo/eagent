@@ -233,6 +233,48 @@ func TestUndoPutsBackWhatConfigWriteSpelledAsEmpty(t *testing.T) {
 	}
 }
 
+// The project file names a saved preset as its default while EAGENT_CONFIG
+// names another, so the file's own choice is not the one in force. The app
+// changes the file's default, the preset it named before is deleted, and
+// the first change is undone: the undo is refused, as the preset it would
+// name is gone, and the file is left as it is. (An undo was let put back
+// any value the file had held: it named the deleted preset, and eagent
+// then failed to start without the variable.)
+func TestUndoDoesNotNameADeletedPresetAsTheFilesDefault(t *testing.T) {
+	clearRouteEnv(t)
+	t.Setenv("EAGENT_FINALECHAT", "")
+	project := t.TempDir()
+	r16Bundle(t, project, "a", `{"tick_seconds":45}`)
+	r16Bundle(t, project, "y", `{"tick_seconds":50}`)
+	r16Bundle(t, project, "z", `{"tick_seconds":55}`)
+	writeProjectFile(t, project, `{"default_config":"y"}`)
+	t.Setenv("EAGENT_CONFIG", "a")
+	s := &Service{Project: project}
+	before, _ := os.ReadFile(config.File(project))
+	edits := []control.Edit{{Op: "set", Key: "/default_config", Value: "z"}}
+	view := apply(t, s, edits...)
+	desired, _ := os.ReadFile(config.File(project))
+	if err := os.Remove(config.BundlePath(project, "y")); err != nil {
+		t.Fatal(err)
+	}
+	after, err := s.RemoteSnapshot(s.Grant())
+	if err != nil {
+		t.Fatal(err)
+	}
+	inverse, err := ConfigInverse(control.Proposal{Operation: "settings.apply", SchemaVersion: SchemaVersion, ExpectedVersion: view.Snapshot.Version, Edits: edits}, string(before), string(desired))
+	if err != nil {
+		t.Fatal(err)
+	}
+	inverse.SchemaVersion, inverse.ExpectedVersion = SchemaVersion, after.Snapshot.Version
+	raw, _, _, err := s.PrepareUndo(inverse, string(before), string(desired), s.Grant())
+	if err == nil || !strings.Contains(err.Error(), "put those settings back by hand") {
+		t.Fatalf("the undo %v got %v and would write %s, which names a preset that is gone", inverse.Edits, err, raw)
+	}
+	if now, _ := os.ReadFile(config.File(project)); string(now) != string(desired) {
+		t.Fatalf("the refused undo changed the file to %s", now)
+	}
+}
+
 // A saved preset made on this machine holds what a save from the app may
 // not write: Together reached with OpenRouter's key variable, an address
 // no list knows, a key variable of the user's own, a FinaleChat address.
