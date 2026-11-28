@@ -124,23 +124,20 @@ func (s *Service) prepareResource(editor *config.Editor, p control.Proposal, gra
 					request.Config, _ = json.Marshal(today)
 				}
 			}
-			cfg, err := s.BundleConfig(request)
-			if err != nil {
-				return change, err
-			}
-			// A bundle can become the default from here, so its routes pair
-			// keys with addresses only as a remote edit may. The pairs in
-			// an undo's own bytes were saved on this machine (the delete
-			// it reverses removed the file that held them).
-			var recorded []config.ModelRoute
+			var cfg config.Config
+			var err error
 			if len(restored) > 0 {
-				for _, a := range configRoutes(cfg) {
-					for cur := &a; cur != nil; cur = cur.Fallback {
-						recorded = append(recorded, config.ModelRoute{BaseURL: cur.BaseURL, APIKeyEnv: cur.APIKeyEnv})
-					}
-				}
+				// An undo's own bytes are eagent's record of a file that
+				// was on this machine (the delete it reverses removed
+				// it): the addresses and key variables they name were
+				// saved here, and are put back as they were.
+				cfg, err = s.bundleConfig(request)
+			} else if cfg, err = s.BundleConfig(request); err == nil {
+				// A bundle can become the default from here, so its routes
+				// pair keys with addresses only as a remote edit may.
+				err = s.CheckRemoteRoutes(cfg, config.Resolve(s.Project, s.Preset, s.Bundle).Effective)
 			}
-			if err := s.CheckRemoteRoutes(cfg, config.Resolve(s.Project, s.Preset, s.Bundle).Effective, recorded...); err != nil {
+			if err != nil {
 				return change, err
 			}
 			if err := s.checkRemoteProfiles(cfg, restored); err != nil {

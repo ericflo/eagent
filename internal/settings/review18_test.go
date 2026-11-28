@@ -35,6 +35,29 @@ func TestAModeVariableSayingInlineDoesNotHideADedicatedSummarizerInTheFile(t *te
 	}
 }
 
+// The project file writes the dedicated summarizer's route whole, and a
+// variable where eagent runs gives one field of it. A change from the app
+// that takes that field out of the file is refused: the file would load
+// only while the variable is set. (A field a variable gives was not
+// counted as missing from the file, the change was accepted, and the file
+// failed to load once the variable was gone.)
+func TestAVariableThatGivesPartOfTheSummarizersRouteDoesNotMakeTheFilesOwnWhole(t *testing.T) {
+	for name, c := range map[string]struct{ variable, value, key string }{
+		"its model":    {"EAGENT_SUMMARIZER_MODEL", "zai-org/GLM-5.3-Flash", "/summarizer/model/model"},
+		"its protocol": {"EAGENT_SUMMARIZER_PROTOCOL", "openai-chat", "/summarizer/model/protocol"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			project, err := r17Apply(t, r17Case{file: r17Flash, env: map[string]string{c.variable: c.value}, edits: []control.Edit{{Op: "unset", Key: c.key}}})
+			raw, _ := os.ReadFile(config.File(project))
+			os.Unsetenv(c.variable)
+			_, alone := config.Load(project, "")
+			if err == nil || !strings.Contains(err.Error(), "only part of a model of its own") || string(raw) != r17Flash || alone != nil {
+				t.Fatalf("got %v; without the variable the file loads with: %v\n%s", err, alone, raw)
+			}
+		})
+	}
+}
+
 // The file gives the summarizer no model of its own, and one change both
 // gives it one and replaces the main model that route would start from (a
 // preset chosen, or a main model picked). It is refused: made one after
@@ -60,6 +83,26 @@ func TestTheSummarizersFirstModelDoesNotStartFromAMainModelTheSameChangeReplaces
 					at = cfg.Summarizer.Model.Model + " @ " + cfg.Summarizer.Model.BaseURL + " with $" + cfg.Summarizer.Model.APIKeyEnv
 				}
 				t.Fatalf("got %v; the summarizer runs %s, and the file is:\n%s", err, at, raw)
+			}
+		})
+	}
+	// The main model's effort or reply ceiling changed beside it says
+	// nothing of which model the main one is: the change is made, and the
+	// summarizer starts from the main model. (My first fix refused these
+	// too, saying the change "changes the main model too".)
+	for name, beside := range map[string]control.Edit{
+		"the main model's effort beside it":        {Op: "set", Key: "/model/reasoning_effort", Value: "low"},
+		"the main model's reply ceiling beside it": {Op: "set", Key: "/model/max_tokens", Value: float64(4000)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			project, err := r17Apply(t, r17Case{file: `{"preset":"openai-high"}`, edits: append([]control.Edit{beside}, own...)})
+			if err != nil {
+				t.Fatalf("refused: %v", err)
+			}
+			cfg, err := config.Load(project, "")
+			if s := cfg.Summarizer.Model; err != nil || s == nil || s.Model != "gpt-6.1-sol" || s.BaseURL != cfg.Model.BaseURL || s.APIKeyEnv != cfg.Model.APIKeyEnv || s.Protocol != cfg.Model.Protocol {
+				raw, _ := os.ReadFile(config.File(project))
+				t.Fatalf("%v: the summarizer is %+v:\n%s", err, s, raw)
 			}
 		})
 	}
@@ -137,29 +180,38 @@ func TestAFieldUnsetBesideAPickStillGetsThePickedModels(t *testing.T) {
 	}
 }
 
-// `eagent config --write` spells out what the configuration leaves empty,
-// so the layer below does not fill it in: no default agent is "default":
-// "". A change of such a field from the app is undone to what the file
-// held. (The undo set the field to "", which the editor's own choices do
-// not include, so the advertised undo always failed.)
-func TestUndoPutsBackWhatConfigWriteSpelledAsEmpty(t *testing.T) {
+// The project file can hold a value the editor's own choices do not
+// include: no default agent as "default": "", which `eagent config
+// --write` spells out so the layer below does not fill it in, or one
+// written by hand (an empty summarizer mode, an effort no list names). A
+// change of such a field from the app is undone to what the file held.
+// (The undo set the field to that value, the editor's choices refused it,
+// and the advertised undo always failed.)
+func TestUndoPutsBackAValueTheEditorDoesNotOffer(t *testing.T) {
 	for _, c := range []struct {
+		file  string // "" for the one `eagent config --write` writes
 		key   string
 		value any
 	}{
-		{"/relay/default", "codex"},
-		{"/preset", "openai-high"},
-		{"/persona", "terse"},
-		{"/model/reasoning_effort", "low"},
+		{"", "/relay/default", "codex"},
+		{"", "/preset", "openai-high"},
+		{"", "/persona", "terse"},
+		{"", "/model/reasoning_effort", "low"},
+		{`{"summarizer":{"mode":""}}`, "/summarizer/mode", "dedicated"},
+		{`{"model":{"reasoning_effort":"bogus"}}`, "/model/reasoning_effort", "low"},
 	} {
-		t.Run(c.key, func(t *testing.T) {
+		t.Run(c.key+" over "+c.file, func(t *testing.T) {
 			clearRouteEnv(t)
 			t.Setenv("EAGENT_FINALECHAT", "")
 			t.Setenv("OPENAI_API_KEY", "x")
 			t.Setenv("TOGETHER_API_KEY", "x")
 			project := t.TempDir()
-			if _, err := config.Write(project, config.Defaults()); err != nil {
-				t.Fatal(err)
+			if c.file == "" {
+				if _, err := config.Write(project, config.Defaults()); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				writeFile(t, config.File(project), c.file)
 			}
 			s := &Service{Project: project}
 			before, _ := os.ReadFile(config.File(project))
@@ -190,37 +242,47 @@ func TestUndoPutsBackWhatConfigWriteSpelledAsEmpty(t *testing.T) {
 	}
 }
 
-// A saved preset made on this machine reaches Together with OpenRouter's
-// key variable. It is deleted from the app, and the delete is undone: the
-// undo puts eagent's own record of the file back. (The check a save from
-// the app gets refused the pairing, which no file held any more once the
-// preset was deleted, so the advertised undo always failed. The same
-// bytes sent as a save of the app's own are still refused.)
-func TestUndoPutsBackADeletedPresetWhosePairingWasMadeOnThisMachine(t *testing.T) {
-	clearRouteEnv(t)
-	t.Setenv("EAGENT_FINALECHAT", "")
-	const mine = `{"model":{"protocol":"openai-chat","base_url":"https://api.together.xyz/v1","model":"zai-org/GLM-5.3","api_key_env":"OPENROUTER_API_KEY"}}`
-	s := &Service{Project: t.TempDir()}
-	view, err := s.RemoteSnapshot(s.Grant())
-	if err != nil {
-		t.Fatal(err)
-	}
-	editor, err := config.LockEditor(context.Background(), s.Project)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer editor.Close()
-	change := ResourceChange{Kind: "bundle", Name: "mine", Before: []byte(mine), BeforeExists: true}
-	inverse, err := change.Inverse()
-	if err != nil {
-		t.Fatal(err)
-	}
-	inverse.SchemaVersion, inverse.ExpectedVersion = SchemaVersion, view.Snapshot.Version
-	restore, err := s.PrepareRestore(editor, inverse, s.Grant(), []byte(mine))
-	if err != nil || string(restore.After) != mine {
-		t.Fatalf("the undo: %v, to write %q", err, restore.After)
-	}
-	if _, err := s.PrepareResource(editor, inverse, s.Grant()); err == nil || !strings.Contains(err.Error(), "OPENROUTER_API_KEY is not the key variable for") {
-		t.Fatalf("the same bytes as a save from the app: %v", err)
+// A saved preset made on this machine holds what a save from the app may
+// not write: Together reached with OpenRouter's key variable, an address
+// no list knows, a key variable of the user's own, a FinaleChat address.
+// It is deleted from the app, and the delete is undone: the undo puts
+// eagent's own record of the file back. (The checks a save from the app
+// gets refused each of these, which no file held any more once the preset
+// was deleted, so the advertised undo always failed. The same bytes sent
+// as a save of the app's own are still refused.)
+func TestUndoPutsBackADeletedPresetMadeOnThisMachine(t *testing.T) {
+	for name, c := range map[string]struct{ mine, refusal string }{
+		"another provider's key variable": {`{"model":{"protocol":"openai-chat","base_url":"https://api.together.xyz/v1","model":"zai-org/GLM-5.3","api_key_env":"OPENROUTER_API_KEY"}}`, "OPENROUTER_API_KEY is not the key variable for"},
+		"an address no list knows":        {`{"model":{"protocol":"openai-chat","base_url":"https://llm.internal.example/v1","model":"m","api_key_env":"TOGETHER_API_KEY"}}`, "is not a catalog provider or registered server"},
+		"a key variable of the user's":    {`{"model":{"protocol":"openai-chat","base_url":"https://api.together.xyz/v1","model":"zai-org/GLM-5.3","api_key_env":"MY_OWN_KEY"}}`, "MY_OWN_KEY is not a key variable"},
+		"a FinaleChat address":            {`{"finalechat":{"base_url":"https://chat.internal.example"}}`, "a custom service address is added by editing"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			clearRouteEnv(t)
+			t.Setenv("EAGENT_FINALECHAT", "")
+			s := &Service{Project: t.TempDir()}
+			view, err := s.RemoteSnapshot(s.Grant())
+			if err != nil {
+				t.Fatal(err)
+			}
+			editor, err := config.LockEditor(context.Background(), s.Project)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer editor.Close()
+			change := ResourceChange{Kind: "bundle", Name: "mine", Before: []byte(c.mine), BeforeExists: true}
+			inverse, err := change.Inverse()
+			if err != nil {
+				t.Fatal(err)
+			}
+			inverse.SchemaVersion, inverse.ExpectedVersion = SchemaVersion, view.Snapshot.Version
+			restore, err := s.PrepareRestore(editor, inverse, s.Grant(), []byte(c.mine))
+			if err != nil || string(restore.After) != c.mine {
+				t.Fatalf("the undo: %v, to write %q", err, restore.After)
+			}
+			if _, err := s.PrepareResource(editor, inverse, s.Grant()); err == nil || !strings.Contains(err.Error(), c.refusal) {
+				t.Fatalf("the same bytes as a save from the app: %v", err)
+			}
+		})
 	}
 }

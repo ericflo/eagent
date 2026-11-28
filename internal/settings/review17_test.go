@@ -497,18 +497,20 @@ func TestMakingTheSummarizerDedicatedWritesNoRouteOfItsOwn(t *testing.T) {
 		})
 	}
 	// The file keeps a model for a summarizer that calls nothing, and
-	// variables give that model's address, protocol and key: made
-	// dedicated, the route is whole with no saved preset at all. (A second
-	// read found this refused, as a file that would need a saved preset.)
+	// variables give that model's address, protocol and key. Made
+	// dedicated, the file's own route would be that model alone, and the
+	// file would load only while the variables are set: refused. (This
+	// round let it through, as a route the variables make whole. The
+	// eighteenth review's fixes found the same allowance letting a change
+	// take a field out of a whole route, and the file then failing to
+	// load without the variable: review18_test.go.)
 	t.Run("variables give the rest of the route", func(t *testing.T) {
-		project, err := r17Apply(t, r17Case{file: `{"summarizer":{"model":{"model":"zai-org/GLM-5.3-Flash"}}}`, edits: []control.Edit{dedicated},
+		const file = `{"summarizer":{"model":{"model":"zai-org/GLM-5.3-Flash"}}}`
+		project, err := r17Apply(t, r17Case{file: file, edits: []control.Edit{dedicated},
 			env: map[string]string{"EAGENT_SUMMARIZER_BASE_URL": "https://api.together.xyz/v1", "EAGENT_SUMMARIZER_PROTOCOL": "openai-chat", "EAGENT_SUMMARIZER_API_KEY_ENV": "TOGETHER_API_KEY"}})
-		if err != nil {
-			t.Fatalf("refused: %v", err)
-		}
-		cfg, err := config.Load(project, "")
-		if got := cfg.Summarizer.Route(cfg.Model); err != nil || cfg.Summarizer.Mode != config.SummarizerDedicated || got.Model != "zai-org/GLM-5.3-Flash" || got.BaseURL != "https://api.together.xyz/v1" {
-			t.Fatalf("the summarizer is %s and calls %s @ %s (%v)", cfg.Summarizer.Mode, got.Model, got.BaseURL, err)
+		raw, _ := os.ReadFile(config.File(project))
+		if err == nil || !strings.Contains(err.Error(), "only part of a model of its own") || string(raw) != file {
+			t.Fatalf("got %v, and the file is:\n%s", err, raw)
 		}
 	})
 	// The file keeps part of a route for a summarizer that calls nothing:

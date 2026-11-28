@@ -26,6 +26,19 @@ type BundleRequest struct {
 // BundleConfig uses the same endpoint/key and configuration validation for
 // local forms and remote actions. It has no network or filesystem side effects.
 func (s *Service) BundleConfig(b BundleRequest) (config.Config, error) {
+	cfg, err := s.bundleConfig(b)
+	if err != nil {
+		return cfg, err
+	}
+	if err := s.CheckRoutes(cfg); err != nil {
+		return cfg, &Error{Status: 422, Message: err.Error()}
+	}
+	return cfg, nil
+}
+
+// bundleConfig is BundleConfig before its check of addresses and key
+// variables.
+func (s *Service) bundleConfig(b BundleRequest) (config.Config, error) {
 	var cfg config.Config
 	if len(b.Config) > 0 && string(b.Config) != "null" {
 		cfg = config.Defaults()
@@ -72,9 +85,6 @@ func (s *Service) BundleConfig(b BundleRequest) (config.Config, error) {
 		}
 	}
 	if err := cfg.Validate(); err != nil {
-		return cfg, &Error{Status: 422, Message: err.Error()}
-	}
-	if err := s.CheckRoutes(cfg); err != nil {
 		return cfg, &Error{Status: 422, Message: err.Error()}
 	}
 	return cfg, nil
@@ -129,9 +139,10 @@ func (s *Service) checkRemoteProfiles(cfg config.Config, restored []byte) error 
 
 // PrepareRestore is PrepareResource for an undo that puts back a bundle's
 // bytes from eagent's own record of the command it reverses (restored).
-// Agent profiles those bytes carry were on this machine, so they are
-// allowed; everything else is held to today's policy as usual. The caller
-// passes the record's bytes, never anything the request carried.
+// The agent profiles, addresses and key variables those bytes name were
+// on this machine, so they are allowed; the bytes must still be a
+// configuration that is valid today. The caller passes the record's
+// bytes, never anything the request carried.
 func (s *Service) PrepareRestore(editor *config.Editor, inverse control.Proposal, grant control.Grant, restored []byte) (ResourceChange, error) {
 	if raw, _ := inverse.Parameters["config_json"].(string); inverse.Operation != "bundle.save" || raw != string(restored) {
 		restored = nil

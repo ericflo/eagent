@@ -828,13 +828,22 @@ func (s *Service) prepare(p control.Proposal, grant control.Grant, undo bool, in
 		}
 	}
 	if undo {
-		// No default agent is "" in a file `eagent config --write` wrote
-		// (spelled out, so a layer below names none). The editor offers no
-		// such choice; an undo puts it back as it was.
+		// An undo puts back what the file held: its edits are made from
+		// eagent's own record of the file before the command, never from
+		// the request. The file may hold a value the editor's choices do
+		// not include (no default agent as "", which `eagent config
+		// --write` spells out, or one written by hand), and it goes back
+		// as it was. An address or a key variable stays with the pairs in
+		// force, above.
 		d.Fields = slices.Clone(d.Fields)
 		for i, f := range d.Fields {
-			if f.Key == "/relay/default" {
-				d.Fields[i].Shape.Enum = append(slices.Clone(f.Shape.Enum), "")
+			if len(f.Shape.Enum) == 0 || strings.HasSuffix(f.Key, "/api_key_env") || strings.HasSuffix(f.Key, "/base_url") {
+				continue
+			}
+			for _, e := range p.Edits {
+				if v, ok := e.Value.(string); ok && e.Key == f.Key && e.Op == "set" && !slices.Contains(f.Shape.Enum, any(v)) {
+					d.Fields[i].Shape.Enum = append(slices.Clone(f.Shape.Enum), v)
+				}
 			}
 		}
 	}
@@ -883,12 +892,14 @@ func (s *Service) prepare(p control.Proposal, grant control.Grant, undo bool, in
 		return e.Op == "set" && strings.HasPrefix(e.Key, "/summarizer/model/")
 	}) {
 		// The route starts from the main model's as it is now. A change
-		// that also replaces the main model (a preset chosen, a model
-		// picked) would start it from the one being replaced.
+		// that also says which model the main one is or where it is
+		// reached (a preset chosen, a model picked) would start it from
+		// the one being replaced. The main model's effort, reply ceiling
+		// or fallback changed beside it is no such change.
 		if slices.ContainsFunc(p.Edits, func(e control.Edit) bool {
-			return e.Key == "/preset" || e.Key == "/default_config" || e.Key == "/model" || strings.HasPrefix(e.Key, "/model/")
+			return slices.Contains([]string{"/preset", "/default_config", "/model", "/model/model", "/model/base_url", "/model/protocol", "/model/api_key_env"}, e.Key)
 		}) {
-			err = &pickRefused{"this change gives the summarizer a model of its own, which starts from the main model's, and changes the main model too; make the two changes one after the other; nothing was changed"}
+			err = &pickRefused{"this change gives the summarizer a model of its own, which starts from the main model's, and in the same step sets or clears the preset, or the main model or where it is reached; make the two changes one after the other; nothing was changed"}
 			return
 		}
 		// The route as the layers write it: a variable's value is not the
@@ -941,10 +952,10 @@ func (s *Service) prepare(p control.Proposal, grant control.Grant, undo bool, in
 	// No change leaves the file with part of a route for a summarizer that
 	// is dedicated, where it had no such part before (the mode set over a
 	// field kept for it, or a field unset from a whole route): that file
-	// loads only under a saved preset that gives the rest, and without it
-	// cannot be read here at all.
+	// loads only while a saved preset or a variable gives the rest, and
+	// without it cannot be read here at all.
 	if was, _ := fileValues(res.File.Raw); picks && needsPreset(values) && !needsPreset(was) {
-		err = &pickRefused{"the project file would leave a dedicated summarizer with only part of a model of its own, and would then load only with a saved preset that gives the rest; nothing was changed"}
+		err = &pickRefused{"the project file would leave a dedicated summarizer with only part of a model of its own, and would then load only while a saved preset or a variable gives the rest; nothing was changed"}
 		return
 	}
 	var candidate []byte
@@ -980,11 +991,12 @@ func (s *Service) prepare(p control.Proposal, grant control.Grant, undo bool, in
 // needsPreset reports whether a project file's values make the summarizer
 // dedicated and write a route for it that does not stand as written: the
 // route or its fallback lacks a part (or holds one that cannot load). The
-// loader takes a route as written, so that file loads only under a saved
-// preset that gives the rest. The summarizer is dedicated where the file
-// says so, whatever a variable says (the file must load without the
-// variable too), and where a variable makes it so. A field of the route a
-// variable gives is not the file's to lack (never its fallback's).
+// loader takes a route as written, so that file loads only while a saved
+// preset or a variable gives the rest. The file must load without the
+// variables too: the summarizer is dedicated where the file says so,
+// whatever a variable says, and a field a variable gives is still one the
+// file lacks. It is dedicated where a variable makes it so as well: the
+// configuration in force must load.
 func needsPreset(values map[string]any) bool {
 	mode, _ := pointerValue(values, "/summarizer/mode")
 	if os.Getenv("EAGENT_SUMMARIZER_MODE") == config.SummarizerDedicated {
@@ -998,10 +1010,8 @@ func needsPreset(values map[string]any) bool {
 	raw, _ := json.Marshal(own)
 	_ = json.Unmarshal(raw, &route)
 	alone := config.Config{Summarizer: config.Summarizer{Mode: config.SummarizerDedicated, Model: &route}}
-	env := config.EnvOverrides()
 	return slices.ContainsFunc(alone.Problems(), func(p config.Problem) bool {
-		_, given := env[p.Path]
-		return p.Severity == "error" && strings.HasPrefix(p.Path, "/summarizer/model") && !given
+		return p.Severity == "error" && strings.HasPrefix(p.Path, "/summarizer/model")
 	})
 }
 

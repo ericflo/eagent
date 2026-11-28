@@ -113,8 +113,8 @@ func prepareUndo(s *settings.Service, editor *config.Editor, grant control.Grant
 		if err != nil {
 			return err
 		}
-		// The normal writer validated the reversal, including current policy.
-		// Retain the exact former bytes instead of filling an old sparse bundle.
+		// The normal writer validated the reversal. Retain the exact
+		// former bytes instead of filling an old sparse bundle.
 		change.After, change.AfterExists = original.Resource.Before, original.Resource.BeforeExists
 		journal.Resource = &change
 		return nil
