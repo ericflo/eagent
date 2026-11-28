@@ -588,14 +588,33 @@ func TestUndoingAnAddedRouteInAFileWrittenWholeSinceRemovesIt(t *testing.T) {
 	}
 }
 
+// r19Saved is a project whose file the local editor saved in its ordinary
+// way, as the difference from the preset openai-high, with the preset's
+// fallback changed by edit. A field the fallback leaves empty where the
+// preset's has a value is written as null.
+func r19Saved(t *testing.T, edit func(*config.ModelRoute)) (*Service, string) {
+	t.Helper()
+	project := r19Project(t, "write", func(*config.Config) {})
+	t.Setenv("OPENROUTER_API_KEY", "x")
+	cfg := config.Defaults()
+	config.Presets["openai-high"](&cfg)
+	edit(cfg.Model.Fallback)
+	raw, _ := json.Marshal(cfg)
+	s := &Service{Project: project}
+	if _, err := s.Save(context.Background(), Request{Config: raw, BasePreset: "openai-high"}); err != nil {
+		t.Fatal(err)
+	}
+	return s, project
+}
+
 // The file gives part of a fallback over the preset's: a reply ceiling, and
 // no effort ("reasoning_effort": null, as the local editor writes a field
 // that was emptied). The app unsets the ceiling. What is left of the route
 // still stands over the preset's fallback, so it stays: the fallback keeps
-// running with no effort. (A route left with nothing but nulls is removed
-// only where no layer gives a route for them to stand over.)
+// running with no effort. (Only a fallback written as a route of its own
+// takes its nulls with it.)
 func TestAFallbackThatClearsPartOfAPresetsStaysWhenItsLastValueIsUnset(t *testing.T) {
-	project, err := r17Apply(t, r17Case{
+	byHand, err := r17Apply(t, r17Case{
 		file:  `{"preset":"openai-high","model":{"fallback":{"max_tokens":5000,"reasoning_effort":null}}}`,
 		env:   map[string]string{"OPENROUTER_API_KEY": "x"},
 		edits: []control.Edit{{Op: "unset", Key: "/model/fallback/max_tokens"}},
@@ -603,13 +622,49 @@ func TestAFallbackThatClearsPartOfAPresetsStaysWhenItsLastValueIsUnset(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg, err := config.Load(project, "")
-	if err != nil {
+	s, saved := r19Saved(t, func(r *config.ModelRoute) { r.MaxTokens, r.ReasoningEffort = 5000, "" })
+	if err := tryApply(t, s, control.Edit{Op: "unset", Key: "/model/fallback/max_tokens"}); err != nil {
 		t.Fatal(err)
 	}
-	if fb := cfg.Model.Fallback; fb == nil || fb.ReasoningEffort != "" || fb.MaxTokens == 5000 {
-		raw, _ := os.ReadFile(config.File(project))
-		t.Errorf("the fallback runs as %+v; want the preset's ceiling again and still no effort:\n%s", fb, raw)
+	for how, project := range map[string]string{"written by hand": byHand, "saved by the local editor": saved} {
+		cfg, err := config.Load(project, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fb := cfg.Model.Fallback; fb == nil || fb.ReasoningEffort != "" || fb.MaxTokens == 5000 {
+			raw, _ := os.ReadFile(config.File(project))
+			t.Errorf("%s: the fallback runs as %+v; want the preset's ceiling again and still no effort:\n%s", how, fb, raw)
+		}
+	}
+}
+
+// A fallback at a model of its own, saved by the local editor over a
+// preset that has a fallback, is a route of its own, and the nulls the
+// save wrote for what it leaves empty (no effort, no ceiling, where the
+// preset's fallback has both) are said of it. Removed in the app, it goes
+// with them, as one written whole does: the preset's fallback then runs
+// as the preset gives it, and a preset without a fallback can be chosen.
+// (The save wrote no sign that the route was the file's own, so the nulls
+// stayed: the preset's fallback ran with no effort and no ceiling, and
+// the choice was refused.)
+func TestAFallbackOfItsOwnSavedOverAPresetsCanBeRemovedInTheApp(t *testing.T) {
+	s, project := r19Saved(t, func(r *config.ModelRoute) {
+		*r = config.ModelRoute{Protocol: "openai-chat", BaseURL: "https://api.deepinfra.com/v1/openai", Model: "zai-org/GLM-5.2", APIKeyEnv: "DEEPINFRA_API_KEY"}
+	})
+	if cfg, err := config.Load(project, ""); err != nil || cfg.Model.Fallback.Model != "zai-org/GLM-5.2" || cfg.Model.Fallback.ReasoningEffort != "" || cfg.Model.Fallback.MaxTokens != 0 {
+		t.Fatalf("setup: the saved file loads with %v, fallback %+v", err, cfg.Model.Fallback)
+	}
+	if err := tryApply(t, s, r19UnsetAll(t, s, "/model/fallback/")...); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := os.ReadFile(config.File(project))
+	preset := config.Defaults()
+	config.Presets["openai-high"](&preset)
+	if cfg, err := config.Load(project, ""); err != nil || !reflect.DeepEqual(cfg.Model.Fallback, preset.Model.Fallback) {
+		t.Errorf("the fallback runs as %+v (%v); want the preset's, %+v:\n%s", cfg.Model.Fallback, err, preset.Model.Fallback, raw)
+	}
+	if err := tryApply(t, s, control.Edit{Op: "set", Key: "/preset", Value: "glm"}); err != nil {
+		t.Errorf("a preset without a fallback can no longer be chosen: %v", err)
 	}
 }
 

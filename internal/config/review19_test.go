@@ -8,7 +8,8 @@ import (
 )
 
 // The nineteenth review, finding 6: what the writers spell of the
-// summarizer's own route.
+// summarizer's own route, and how the editor's ordinary save writes a
+// route of its own.
 
 func r19Summarizer() Summarizer {
 	route := ModelRoute{Protocol: "openai-chat", BaseURL: "https://api.deepinfra.com/v1/openai", Model: "zai-org/GLM-5.2", APIKeyEnv: "DEEPINFRA_API_KEY", ContextTokens: 100000}
@@ -81,4 +82,25 @@ func TestASavedPresetStillClearsWhatTheFilesSummarizerRouteHas(t *testing.T) {
 		t.Fatal(err)
 	}
 	sameValues(t, "a saved preset", got, cfg)
+}
+
+// The editor's ordinary save writes a route inside as its difference from
+// the one below. One at another model or address is a route of its own
+// and says so, as a route written whole does: it has no fallback of its
+// own ("fallback": null). One that keeps the model below only changes
+// fields of that route, and says nothing of the kind. A fallback the
+// route does have is written as it is.
+func TestADifferenceSaysWhichRouteIsOneOfItsOwn(t *testing.T) {
+	const below = `{"route":{"model":"a","base_url":"https://one.example/v1","reasoning_effort":"high"}}`
+	for _, c := range []struct{ name, want, fallback string }{
+		{"another model", `{"route":{"model":"b","base_url":"https://one.example/v1"}}`, "null"},
+		{"the same model, its effort cleared", `{"route":{"model":"a","base_url":"https://one.example/v1"}}`, ""},
+		{"another model, with a fallback", `{"route":{"model":"b","base_url":"https://one.example/v1","fallback":{"model":"c"}}}`, `{"model":"c"}`},
+	} {
+		diff := diffObjects(json.RawMessage(below), json.RawMessage(c.want))
+		route := object(diff["route"])
+		if got := string(route["fallback"]); got != c.fallback || string(route["reasoning_effort"]) != "null" {
+			t.Errorf("%s: written as %s; want its fallback as %q and its effort null", c.name, diff["route"], c.fallback)
+		}
+	}
 }

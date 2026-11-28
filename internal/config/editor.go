@@ -657,6 +657,14 @@ func diffObjects(have, want json.RawMessage) map[string]json.RawMessage {
 						sub["context_tokens"] = cw
 					}
 				}
+				// And it is a route of its own, not the one below with a
+				// field changed. It says so as a route written whole does
+				// (spelledRoute): that it has no fallback of its own. The
+				// nulls here are then said of it, and go with it when the
+				// app removes its values (settings' dropSpentFallback).
+				if _, has := sub["fallback"]; !has {
+					sub["fallback"] = json.RawMessage("null")
+				}
 			}
 			out[k], _ = json.Marshal(sub)
 			continue
