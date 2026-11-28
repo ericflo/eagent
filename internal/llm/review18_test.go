@@ -126,9 +126,11 @@ func TestTextThatNamesTheLeakedArgumentMarkupIsNotCut(t *testing.T) {
 	if err != nil || len(obj) != 3 || obj["timeout_seconds"] != int64(600) || obj["mode"] != "queue" || fmt.Sprint(obj["tasks"]) != "[t1]" {
 		t.Errorf("a leak was not mended: %#v, %v", obj, err)
 	}
-	// So is one that runs on to the end of the model's own call markup.
-	obj, err = ArgsObject(json.RawMessage(`{"tasks":"[\"t1\"]<arg_key>timeout_seconds</arg_key><arg_value>600</arg_value>\n</tool_call>"}`))
-	if err != nil || len(obj) != 2 || obj["timeout_seconds"] != int64(600) || fmt.Sprint(obj["tasks"]) != "[t1]" {
-		t.Errorf("a leak that ends in </tool_call> was not mended: %#v, %v", obj, err)
+	// So is one that runs on into more of the model's own markup.
+	for _, end := range []string{`</tool_call>`, `\n</tool_call></tool_call>`, `</tool_call><|observation|>`} {
+		obj, err = ArgsObject(json.RawMessage(`{"tasks":"[\"t1\"]<arg_key>timeout_seconds</arg_key><arg_value>600</arg_value>` + end + `"}`))
+		if err != nil || len(obj) != 2 || obj["timeout_seconds"] != int64(600) || fmt.Sprint(obj["tasks"]) != "[t1]" {
+			t.Errorf("a leak that ends in %s was not mended: %#v, %v", end, obj, err)
+		}
 	}
 }

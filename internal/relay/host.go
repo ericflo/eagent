@@ -149,7 +149,8 @@ func offLimits(program string, args []string) error {
 	case strings.HasPrefix(program, tmp+string(filepath.Separator)):
 		return nil
 	case name == "tmux":
-		if len(args) > 1 && args[0] == "-L" && args[1] != liveSocket && args[1] != "default" {
+		// A bare name: one with a path in it can reach any socket.
+		if len(args) > 1 && args[0] == "-L" && args[1] == filepath.Base(args[1]) && args[1] != liveSocket && args[1] != "default" {
 			return nil
 		}
 	case name == "screen":

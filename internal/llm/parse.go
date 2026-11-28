@@ -11,6 +11,7 @@ import (
 
 var (
 	argKeyValue  = regexp.MustCompile(`(?s)<arg_key>(.*?)</arg_key>\s*<arg_value>(.*?)</arg_value>`)
+	markupTag    = regexp.MustCompile(`<[^<>\s]*>`) // one tag of a model's own markup, such as </tool_call>
 	xmlInvokeTag = regexp.MustCompile(`(?s)<invoke\s+name="([^"]+)"[^>]*>(.*?)</invoke>`)
 	xmlParamTag  = regexp.MustCompile(`(?s)<parameter\s+([^>]*)>(.*?)</parameter>`)
 	xmlAttrName  = regexp.MustCompile(`name="([^"]+)"`)
@@ -285,8 +286,8 @@ func RepairLeakedArgs(obj map[string]any) bool {
 
 // leakedPairs returns the key/value pairs of tail when it is nothing but
 // whole pairs of leaked argument markup, each key one word, with only
-// space around them and at most the markup's own end of the call after
-// them; nil otherwise.
+// space around them and only more markup after them (the end of the
+// call); nil otherwise.
 func leakedPairs(tail string) [][2]string {
 	var pairs [][2]string
 	at := 0
@@ -298,7 +299,7 @@ func leakedPairs(tail string) [][2]string {
 		pairs = append(pairs, [2]string{key, strings.TrimSpace(tail[m[4]:m[5]])})
 		at = m[1]
 	}
-	if rest := strings.TrimSpace(tail[at:]); rest != "" && rest != "</tool_call>" {
+	if strings.TrimSpace(markupTag.ReplaceAllString(tail[at:], "")) != "" {
 		return nil
 	}
 	return pairs

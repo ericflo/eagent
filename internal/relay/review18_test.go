@@ -55,6 +55,11 @@ func TestATestBinaryRunsNothingOfThePersonRunningIt(t *testing.T) {
 			defer cancel()
 			return cmd.Run()
 		},
+		"a socket is named by a path": func() error {
+			cmd, cancel := bounded(time.Second, "tmux", "-L", "./eagent-r18-own", "list-sessions")
+			defer cancel()
+			return cmd.Run()
+		},
 		"screen starts a session": func() error { return Screen{}.Start(Target("1", "claude"), project, []string{"claude"}, nil) },
 		"an agent is launched": func() error {
 			_, _, err := Launch(Spec{Session: "1", Name: "claude", Dir: project, Profile: config.BuiltinRelayProfiles()["claude"]}, "", false)
