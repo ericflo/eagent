@@ -110,7 +110,9 @@ type Seat struct {
 	events chan Event
 	stop   chan struct{}
 	done   chan struct{}
-	poll   time.Duration // how often the watcher looks; pollEvery when zero (tests shorten it)
+	// stopOnce closes stop (Close).
+	stopOnce sync.Once
+	poll     time.Duration // how often the watcher looks; pollEvery when zero (tests shorten it)
 
 	mu         sync.Mutex
 	inner      string
@@ -504,16 +506,14 @@ func (s *Seat) setDialogState(state, detail, dialog string, send func(Event)) {
 	send(Event{Kind: KindState, State: state, Detail: detail, Dialog: dialog})
 }
 
-// Close stops watching. The agent keeps running.
+// Close stops watching. The agent keeps running. A seat whose agent exited
+// is closed already (watch); its watcher's last steps are waited for here
+// all the same.
 func (s *Seat) Close() {
 	s.mu.Lock()
-	if s.closed {
-		s.mu.Unlock()
-		return
-	}
 	s.closed = true
 	s.mu.Unlock()
-	close(s.stop)
+	s.stopOnce.Do(func() { close(s.stop) })
 	// The watcher's own calls are bounded; this bounds the wait as well, so
 	// stopping a session can never hang on its relay.
 	select {
@@ -598,6 +598,15 @@ func (s *Seat) Send(id, text, mode string) (string, error) {
 	// is not typed into: the send is refused, with nothing typed.
 	label := s.agent.Label()
 	for i := 0; ; i++ {
+		s.mu.Lock()
+		closed := s.closed
+		s.mu.Unlock()
+		if closed {
+			// Stopped, or the agent exited, during the wait before this
+			// look: what the terminal's name shows now may be the next
+			// agent's, and no key goes there.
+			return "", ErrClosed
+		}
 		screen, err := s.host.Capture(s.target, 0)
 		if err != nil || !s.answerDialog(screen, time.Now()) {
 			break
@@ -1489,6 +1498,12 @@ func (s *Seat) watch() {
 			if s.host.Alive(s.target) {
 				missed = 0
 			} else if missed++; missed >= 2 {
+				// The terminal is gone, as after Close: a send on its way
+				// types and holds nothing more (the terminal's name and the
+				// spool are the next agent's once one is started).
+				s.mu.Lock()
+				s.closed = true
+				s.mu.Unlock()
 				screen, _ := s.host.Capture(s.target, 15)
 				s.sweepSpool(s.agent.Label() + " exited before it took this message, so it was not delivered; send it again if it is still wanted")
 				s.setState("exited", lastLines(screen, 6))
