@@ -75,7 +75,8 @@ func PostInboxFile(sessionPath string, msg InboxMessage) (string, error) {
 }
 
 // inboxStamp is a new name for an inbox file: the time, and a random part.
-func inboxStamp() (string, error) {
+// A variable so a test can have another file land just before it.
+var inboxStamp = func() (string, error) {
 	var salt [4]byte
 	if _, err := rand.Read(salt[:]); err != nil {
 		return "", err
@@ -118,11 +119,13 @@ func writeInbox(dir, stamp string, msg InboxMessage) error {
 // the run's loop, unless the run has begun to end: then nothing is
 // written, and Take reports false. What already waits in the inbox is
 // read first, in the order written: a stop there ends the run before msg
-// is taken. Handed over this way, words are taken before Take returns or
-// not at all; a file left from outside can come after an ending run's
-// last look. A file the poll could not take is taken back, and that is
-// the error; one that cannot be taken back is left for a later look, and
-// reported taken.
+// is taken, and so does one written between that look and msg's own file
+// (msg is then taken back, and Take reports false). Handed over this way,
+// words are taken before Take returns or not at all; a file left from
+// outside can come after an ending run's last look. A file the poll
+// could not take, in a run that goes on or whose record cannot be
+// written, is taken back, and that is the error; one that cannot be taken
+// back is left for a later look, and reported taken.
 func (r *Runtime) Take(msg InboxMessage) (took bool, err error) {
 	r.sync(func() {
 		r.pollInbox()
@@ -140,12 +143,13 @@ func (r *Runtime) Take(msg InboxMessage) (took bool, err error) {
 		if err != nil {
 			return
 		}
-		r.pollInbox()
+		r.pollInboxBut(stamp)
 		if took = r.inboxTaken[stamp]; !took {
-			if os.Remove(filepath.Join(dir, stamp+".json")) == nil {
-				err = errors.New("the session could not read it from its inbox")
-			} else {
+			switch {
+			case os.Remove(filepath.Join(dir, stamp+".json")) != nil:
 				took = true // left for a later look
+			case !r.ending || r.recordFailed:
+				err = errors.New("the session could not read it from its inbox")
 			}
 		}
 	})
@@ -153,7 +157,14 @@ func (r *Runtime) Take(msg InboxMessage) (took bool, err error) {
 }
 
 // pollInbox drains pending inbox files. Loop goroutine only.
-func (r *Runtime) pollInbox() {
+func (r *Runtime) pollInbox() { r.pollInboxBut("") }
+
+// pollInboxBut is pollInbox for Take, which has just written the file
+// with the id own: should a file before it end the run in this look, own
+// is left where it is, words too, for Take to take back (the run is
+// ending, and whoever handed the words over resumes the session with
+// them).
+func (r *Runtime) pollInboxBut(own string) {
 	dir := InboxDir(r.sess.Path)
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -210,7 +221,7 @@ func (r *Runtime) pollInbox() {
 			// tick. Messages and answers are kept.
 			_ = os.Remove(path)
 			r.ui.Log("inbox: ignoring a stop or /quit left by an earlier run")
-		case leaving || (r.ending || r.loopGone()) && (id == "" || !inboxWords(msg, r.ownCommand)):
+		case leaving || (r.ending || r.loopGone()) && (id == "" || id == own || !inboxWords(msg, r.ownCommand)):
 			// A run that is ending carries out nothing more (its work
 			// would fail, or its answer go unread once the loop has
 			// closed): a command, a stop or a dismissal stays in the inbox
