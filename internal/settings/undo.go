@@ -1,7 +1,6 @@
 package settings
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -123,10 +122,10 @@ func ConfigInverse(original control.Proposal, beforeRaw, desiredRaw string) (con
 // PrepareUndo writes a reversal under the caller's project lock. It is a
 // conflict when any key of the reversal now differs from the file the
 // command wrote, or when the reversal changes the model or address a route
-// resolves to and that route (its model, address, protocol or key
-// variable) resolves otherwise now than the command left it (or would end
-// otherwise than before the command), and nothing else is; the file it
-// writes is checked as a
+// resolves to and that route resolves otherwise now than the command left
+// it (or would end otherwise than before the command, its protocol and
+// key variable included), and nothing else is; the file it writes is
+// checked as a
 // person's save of it would be, except that a route pairing an address and
 // a key variable as a route in force at the command did (inForce, the
 // journal's in_force) is checked as one saved here: the command may have
@@ -149,19 +148,15 @@ func (s *Service) PrepareUndo(inverse control.Proposal, beforeRaw, desiredRaw st
 			return "", "", RemoteView{}, &config.ErrConflict{ETag: res.File.ETag}
 		}
 	}
-	// A route's model goes to its address, in its protocol, with its key
-	// variable. Each route is resolved, over today's layers, as the command
-	// left the file (wrote), as it is now, as the undo would leave it
-	// (undone) and as it was before the command (was). An undo that changes
-	// a route's model or address conflicts when the route resolves
-	// otherwise now than the command left it, or when the undo would leave
-	// it otherwise than it was, in any of the four.
-	load := func(values map[string]any) (config.Config, error) {
-		file := map[string]json.RawMessage{}
-		b, _ := json.Marshal(values)
-		_ = json.Unmarshal(b, &file)
-		return config.LoadBundleWithFile(s.Project, s.Preset, s.Bundle, file)
-	}
+	// A route's model goes to its address. Each route is resolved, over
+	// today's layers, as the command left the file (wrote), as it is now, as
+	// the undo would leave it (undone) and as it was before the command
+	// (was). An undo that changes how a route resolves conflicts when the
+	// route resolves otherwise now than the command left it, or when the
+	// undo would leave it otherwise than it was: at another model or
+	// address, or called there in another protocol or with another key
+	// variable (set in the file since, and left by the undo).
+	load := s.loaded
 	undoneValues, err := fileValues(res.File.Raw)
 	if err != nil {
 		return "", "", RemoteView{}, err
@@ -169,11 +164,19 @@ func (s *Service) PrepareUndo(inverse control.Proposal, beforeRaw, desiredRaw st
 	for _, e := range inverse.Edits {
 		setPointer(undoneValues, e.Key, e.Value, e.Op == "unset")
 	}
-	resolved := func(cfg config.Config, ptr string) [5]string {
+	resolved := func(cfg config.Config, ptr string) [3]string {
 		if r := routeAt(cfg, ptr); r != nil {
-			return [5]string{"route", r.Model, strings.TrimRight(r.BaseURL, "/"), r.Protocol, r.APIKeyEnv}
+			return [3]string{"route", r.Model, strings.TrimRight(r.BaseURL, "/")}
 		}
-		return [5]string{}
+		return [3]string{}
+	}
+	// spoken is how a route's model is called there: its protocol and key
+	// variable.
+	spoken := func(cfg config.Config, ptr string) [2]string {
+		if r := routeAt(cfg, ptr); r != nil {
+			return [2]string{r.Protocol, r.APIKeyEnv}
+		}
+		return [2]string{}
 	}
 	// Every side is resolved by the loader, as a session runs it (a bundle
 	// in force through EAGENT_CONFIG or default_config included), so they
@@ -185,8 +188,8 @@ func (s *Service) PrepareUndo(inverse control.Proposal, beforeRaw, desiredRaw st
 		for _, base := range []string{"/model", "/summarizer/model"} {
 			for ptr := base; len(ptr) < len(base)+4*len("/fallback"); ptr += "/fallback" {
 				now, after := resolved(running, ptr), resolved(undone, ptr)
-				if [3]string(now[:3]) == [3]string(after[:3]) {
-					continue // the undo leaves the route's model at its address
+				if now == after {
+					continue
 				}
 				if wrote == nil {
 					cfg, err := load(desired)
@@ -202,7 +205,7 @@ func (s *Service) PrepareUndo(inverse control.Proposal, beforeRaw, desiredRaw st
 						}
 					}
 				}
-				if now != resolved(*wrote, ptr) || was != nil && after != resolved(*was, ptr) {
+				if now != resolved(*wrote, ptr) || was != nil && (after != resolved(*was, ptr) || spoken(undone, ptr) != spoken(*was, ptr)) {
 					return "", "", RemoteView{}, &config.ErrConflict{ETag: res.File.ETag}
 				}
 			}

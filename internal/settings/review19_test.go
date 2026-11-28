@@ -42,8 +42,9 @@ func r19Project(t *testing.T, how string, edit func(*config.Config)) string {
 	return project
 }
 
-// r19UnsetAll is what the app sends to remove a route: every field it is
-// shown under prefix, unset.
+// r19UnsetAll is what the app sends to remove a route: every field under
+// prefix that it is shown as saved in the file, unset. (A field the file
+// holds as null is not shown as saved.)
 func r19UnsetAll(t *testing.T, s *Service, prefix string) []control.Edit {
 	t.Helper()
 	view, err := s.RemoteSnapshot(s.Grant())
@@ -52,7 +53,7 @@ func r19UnsetAll(t *testing.T, s *Service, prefix string) []control.Edit {
 	}
 	var edits []control.Edit
 	for _, f := range view.Descriptor.Fields {
-		if strings.HasPrefix(f.Key, prefix) && f.Writable && f.Unset {
+		if _, saved := view.Snapshot.Saved[f.Key]; saved && strings.HasPrefix(f.Key, prefix) && f.Writable && f.Unset {
 			edits = append(edits, control.Edit{Op: "unset", Key: f.Key})
 		}
 	}
@@ -137,29 +138,28 @@ func TestARouteWrittenWholeCanBeRemovedInTheApp(t *testing.T) {
 	}
 }
 
-// The main model's route is not one the app removes: each field of it is
-// the file's or a layer's on its own. With every field of it the app shows
-// unset in a file written whole, what that file says of its fallback (it
-// has none, whatever a layer below gives) is still there.
-func TestTheMainModelsFieldsUnsetLeaveWhatTheFileSaysOfItsFallback(t *testing.T) {
-	project := r19Project(t, "write", func(*config.Config) {})
-	s := &Service{Project: project}
-	var edits []control.Edit
-	for _, e := range r19UnsetAll(t, s, "/model/") {
-		if !strings.HasPrefix(e.Key, "/model/fallback/") {
-			edits = append(edits, e)
-		}
-	}
-	if err := tryApply(t, s, edits...); err != nil {
-		t.Fatal(err)
-	}
-	raw, _ := os.ReadFile(config.File(project))
-	values, err := fileValues(string(raw))
+// The file gives part of a fallback over the preset's: a reply ceiling, and
+// no effort ("reasoning_effort": null, as the local editor writes a field
+// that was emptied). The app unsets the ceiling. What is left of the route
+// still stands over the preset's fallback, so it stays: the fallback keeps
+// running with no effort. (A route left with nothing but nulls is removed
+// only where no layer gives a route for them to stand over.)
+func TestAFallbackThatClearsPartOfAPresetsStaysWhenItsLastValueIsUnset(t *testing.T) {
+	project, err := r17Apply(t, r17Case{
+		file:  `{"preset":"openai-high","model":{"fallback":{"max_tokens":5000,"reasoning_effort":null}}}`,
+		env:   map[string]string{"OPENROUTER_API_KEY": "x"},
+		edits: []control.Edit{{Op: "unset", Key: "/model/fallback/max_tokens"}},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v, written := pointerValue(values, "/model/fallback"); !written || v != nil {
-		t.Errorf("the file no longer says the main model has no fallback:\n%s", raw)
+	cfg, err := config.Load(project, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fb := cfg.Model.Fallback; fb == nil || fb.ReasoningEffort != "" || fb.MaxTokens == 5000 {
+		raw, _ := os.ReadFile(config.File(project))
+		t.Errorf("the fallback runs as %+v; want the preset's ceiling again and still no effort:\n%s", fb, raw)
 	}
 }
 
@@ -281,5 +281,24 @@ func TestUndoingAPresetChoiceConflictsWithAProtocolOrKeySetSince(t *testing.T) {
 				t.Errorf("got %v; want a conflict. The undo would run %s @ %s (%s, $%s)", err, cfg.Model.Model, cfg.Model.BaseURL, cfg.Model.Protocol, cfg.Model.APIKeyEnv)
 			}
 		})
+	}
+}
+
+// Only a route is removed that way. A file written whole says the
+// summarizer has no model of its own ("model": null), whatever a layer
+// below gives; with the summarizer's mode unset in the app, that is all
+// the file says of the summarizer, and it still says it.
+func TestAnUnsetThatLeavesOnlyNullsOutsideARouteRemovesNothing(t *testing.T) {
+	project := r19Project(t, "write", func(*config.Config) {})
+	if err := tryApply(t, &Service{Project: project}, control.Edit{Op: "unset", Key: "/summarizer/mode"}); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := os.ReadFile(config.File(project))
+	values, err := fileValues(string(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, written := pointerValue(values, "/summarizer/model"); !written || v != nil {
+		t.Errorf("the file no longer says the summarizer has no model of its own:\n%s", raw)
 	}
 }

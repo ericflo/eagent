@@ -466,27 +466,37 @@ func setPointer(m map[string]any, p string, value any, unset bool) {
 	edit(m, parts)
 }
 
-// dropSpentRoutes removes each optional route above key (a fallback, or
-// the summarizer's own model) that an unset has left without a value. A
-// file written whole (config.Write, a pinned save) spells a route's empty
-// fields as nulls, its own fallback among them, and the app has no field
-// for that one: with every field of the route unset, the nulls are all
-// that is left of it, an empty route that does not load. The main model's
-// route is not one of these: its nulls stand over what a preset gives.
-func dropSpentRoutes(values map[string]any, key string) {
+// loaded is the configuration a project file holding values would give,
+// over the layers in force here.
+func (s *Service) loaded(values map[string]any) (config.Config, error) {
+	file := map[string]json.RawMessage{}
+	b, _ := json.Marshal(values)
+	_ = json.Unmarshal(b, &file)
+	return config.LoadBundleWithFile(s.Project, s.Preset, s.Bundle, file)
+}
+
+// dropSpentRoutes removes each route above key that an unset has left
+// with nothing but nulls, where no layer gives a route there for them to
+// stand over. A file written whole (config.Write, a pinned save) spells a
+// route's empty fields as nulls, which the app is not shown as saved and
+// does not unset: with every value of a fallback or of the summarizer's
+// own model unset, they are all that is left of it, an empty route that
+// does not load. Over a route a preset gives, what is left still says
+// which of its fields the file clears, and stays.
+func (s *Service) dropSpentRoutes(values map[string]any, key string) {
 	for i := strings.LastIndex(key, "/"); i > 0; i = strings.LastIndex(key, "/") {
 		key = key[:i]
-		if key == "/model" || !isRoute(key) {
-			continue
-		}
 		v, _ := pointerValue(values, key)
-		route, ok := v.(map[string]any)
-		spent := ok
+		route, spent := v.(map[string]any)
 		for _, field := range route {
 			spent = spent && field == nil
 		}
-		if spent {
-			setPointer(values, key, nil, true)
+		if !spent || !isRoute(key) {
+			continue
+		}
+		setPointer(values, key, nil, true)
+		if cfg, _ := s.loaded(values); routeAt(cfg, key) != nil {
+			setPointer(values, key, route, false)
 		}
 	}
 }
@@ -957,7 +967,7 @@ func (s *Service) prepare(p control.Proposal, grant control.Grant, undo bool, in
 		}
 		setPointer(values, e.Key, e.Value, e.Op == "unset")
 		if e.Op == "unset" {
-			dropSpentRoutes(values, e.Key)
+			s.dropSpentRoutes(values, e.Key)
 		}
 	}
 	// Picks are compared with the layers the file builds on, which the
@@ -1237,14 +1247,7 @@ func (s *Service) routePicks(values map[string]any, edits []control.Edit, prior 
 	// It is read here, with what the picks above gave: a route whose
 	// protocol the proposal unset beside a pick of its model does not
 	// load until then.
-	if raw, err = json.Marshal(values); err != nil {
-		return err
-	}
-	file = nil
-	if err = json.Unmarshal(raw, &file); err != nil {
-		return err
-	}
-	if after, err = config.LoadBundleWithFile(s.Project, s.Preset, s.Bundle, file); err == nil {
+	if after, err = s.loaded(values); err == nil {
 		want := config.Defaults()
 		if canon, ok := config.ResolvePreset(asked); ok {
 			config.Presets[canon](&want)
