@@ -7,6 +7,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -207,4 +208,90 @@ func TestAHeldMessageOfAStoppedAgentIsTakenBackBeforeAStartClearsItsSpool(t *tes
 			}
 		})
 	}
+}
+
+// A message is held for the end of Claude's turn when eagent switches to
+// Codex: Codex gets it in the switch's brief, which quotes it whole. The
+// session is stopped and resumed, and eagent switches back to Claude. The
+// message stays the brief's. (A start took back whatever the record still
+// held for the agent last under its name, and knew what a brief carried
+// only until the session stopped: the message was recorded as not sent,
+// the phone offered to send it again, and eagent was told nothing of it
+// had reached an agent.)
+func TestAMessageASwitchsBriefCarriedStaysTheBriefsWhenItsFirstAgentIsStartedAgainAfterAResume(t *testing.T) {
+	setFor(t, &oldSendSettle, 50*time.Millisecond)
+	var rt *Runtime
+	claude := &r17HeldSeat{fakeSeat: newFakeSeat("one"), entered: make(chan string, 1), release: make(chan struct{})}
+	close(claude.release) // nothing is held up: the message is written to the spool and its hand-over ends
+	claude.spool = func() string { return filepath.Join(rt.sess.Path, "relays", "claude", "after_turn") }
+	g := useGatedLaunches(t, []relaySeat{claude, newFakeSeat("two"), newFakeSeat("three")}, nil)
+	setFor(t, &attachRelay, func(relay.Spec, string, string, string, string, time.Time) (relaySeat, error) {
+		return newFakeSeat("two, attached again"), nil
+	})
+	t.Setenv("EAGENT_TEST_KEY", "x")
+	relayAgentHomes(t)
+	project := t.TempDir()
+	run := func(r *Runtime) (stop func()) {
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		ended := make(chan struct{})
+		go func() { r.Run(ctx); close(ended) }()
+		stop = sync.OnceFunc(func() {
+			cancel()
+			select {
+			case <-ended:
+			case <-time.After(20 * time.Second):
+				t.Error("the session did not stop")
+			}
+		})
+		t.Cleanup(stop)
+		return stop
+	}
+	switchTo := func(r *Runtime, profile string) {
+		t.Helper()
+		done := relayToolAsync(r, map[string]any{"action": "switch", "profile": profile})
+		g.waitEntered(t)
+		g.release <- struct{}{}
+		recv(t, done, "the switch to "+profile)
+		waitFor(t, profile+" running", func() (ok bool) {
+			r.sync(func() { rel := r.st.Relays[profile]; ok = rel != nil && rel.Active() })
+			return ok
+		})
+	}
+	var err error
+	rt, err = New(testConfig("http://127.0.0.1:1"), Options{Project: project, Relay: "claude", Interactive: true}, &fakeUI{input: make(chan string, 16)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop := run(rt)
+	rt.sync(func() {
+		rt.st.Relays["claude"].State = "working"
+		d := event.UserMessageData{Text: "then run the linter", Delivery: "after_turn"}
+		ev := rt.append(event.New(event.UserMessage, event.ActorUser, d))
+		if rel, _ := rt.routeUserMessage(d); rel != nil {
+			rt.forwardUserMessage(rel, ev.Seq, d)
+		}
+	})
+	id := recv(t, claude.entered, "the message held for the end of Claude's turn")
+	switchTo(rt, "codex")
+	var brief string
+	rt.sync(func() { brief = rt.leftToBrief(id) })
+	if brief == "" {
+		t.Fatal("setup: the switch's brief does not carry the message")
+	}
+	stop()
+
+	resumed, err := Resume(testConfig("http://127.0.0.1:1"), Options{Project: project, Interactive: true}, &fakeUI{input: make(chan string, 16)}, rt.sess.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run(resumed)
+	switchTo(resumed, "claude")
+	resumed.sync(func() {
+		for _, ev := range resumed.st.Events {
+			var d event.RelayDeliveredData
+			if ev.Type == event.RelayDelivered && ev.Decode(&d) == nil && d.ID == id {
+				t.Errorf("the message Codex was given in its brief is now recorded as %s: %s", d.Outcome, d.Detail)
+			}
+		}
+	})
 }

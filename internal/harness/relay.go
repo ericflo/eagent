@@ -673,10 +673,13 @@ func (r *Runtime) beginLaunch(job *relayLaunch, replaces string) {
 	// no outcome yet, is taken back first (run) and recorded as not sent:
 	// a running agent's, on a restart, and after a stop the one that was
 	// being handed over as the agent was stopped (settleExited left it to
-	// its typing's end). One left to a switch's brief stays the brief's.
+	// its typing's end). One left to the brief of the switch that handed
+	// that agent's work over stays the brief's: the record says which, in
+	// a resumed session too.
 	if prev := r.st.Relays[job.name]; prev != nil {
+		briefed := briefedSends(r.st, prev)
 		for _, s := range unresolvedSends(r.st, prev) {
-			if s.Mode == "after_turn" && r.leftToBrief(s.ID) == "" {
+			if s.Mode == "after_turn" && !slices.Contains(briefed, s.ID) {
 				job.spooled = append(job.spooled, s.ID)
 			}
 		}
