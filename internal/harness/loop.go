@@ -434,7 +434,11 @@ func (r *Runtime) maybeTurn() {
 		r.startDossier()
 		return
 	}
-	if t.threadDue {
+	// A look at the title and summary alone. In a session that ends at
+	// this quiet moment (endsAtQuiet) it is the end's own: maybeEnd, next
+	// in this tick, asks the closing word first and then the last title
+	// and summary (finalSummary), which is one attempt with its own wait.
+	if t.threadDue && (r.summary.final || !r.endsAtQuiet()) {
 		r.startTurn(wake{thread: true})
 	}
 }

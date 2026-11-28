@@ -344,14 +344,20 @@ const threadAskAgain = 2
 // about to end with news the thread list has not got: the row should say
 // how the session ended, not that it is still working. It reports whether
 // the session should wait; the call's return ticks the loop again. One
-// attempt, bounded by summaryFinalWait. Loop goroutine only.
-func (r *Runtime) finalSummary() bool {
+// attempt, bounded by summaryFinalWait. down says the session ends as one
+// whose model fails (sessionPlan): eagent has said so, and that model is
+// asked nothing more. Loop goroutine only.
+func (r *Runtime) finalSummary(down bool) bool {
 	k := &r.summary
 	if !k.on {
 		return false
 	}
 	if k.busy {
 		return true
+	}
+	if k.inline && down {
+		r.turns.threadDue = false
+		return false
 	}
 	if k.final {
 		// Inline: the call that was asked about them is on its way or in

@@ -599,9 +599,12 @@ func (r *Runtime) complete(ctx context.Context, who string, req llm.Request, obs
 			}
 			if who == event.ActorEagent && offline > 1 && time.Since(since) >= offlineSwitch {
 				// Only eagent's own model speaks for the session, once
-				// for as long as the route stays out of reach.
+				// for as long as the route stays out of reach. Not in a
+				// session that is ending (stillClosing): it does not keep
+				// trying, and says so in its closing words when the
+				// call's time is up.
 				r.sync(func() {
-					if m := r.models[who]; m != nil && m.client == client && !m.told {
+					if m := r.models[who]; m != nil && m.client == client && !m.told && !r.stillClosing() {
 						m.told = true
 						r.recordMessage(r.unreachableNotice(err))
 					}
@@ -1107,7 +1110,7 @@ func (r *Runtime) maybeEnd() {
 	case p.why:
 		r.tellDown()
 	}
-	if r.finalSummary() {
+	if r.finalSummary(p.down) {
 		return // the thread list gets how it ended, then the session ends
 	}
 	r.beginShutdown(p.reason, p.code)
