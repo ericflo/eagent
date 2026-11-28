@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -71,10 +72,24 @@ func TestATestBinaryRunsNothingOfThePersonRunningIt(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
-	KillSocket(liveSocket)
 	_, _ = Screen{}.List()
 	if got := ran(); got != "" {
 		t.Fatalf("programs of the machine were run:\n%s", got)
+	}
+	// Nor is the live socket's file removed (here a stand-in for it, in a
+	// folder of the test's): with the file gone, the eagent that owns the
+	// server starts another server and starts every agent again.
+	sockets := filepath.Join(t.TempDir(), "tmux-"+strconv.Itoa(os.Getuid()))
+	if err := os.MkdirAll(sockets, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sockets, liveSocket), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMUX_TMPDIR", filepath.Dir(sockets))
+	KillSocket(liveSocket)
+	if _, err := os.Stat(filepath.Join(sockets, liveSocket)); err != nil {
+		t.Fatalf("the live socket's file was removed: %v", err)
 	}
 
 	// What a test names as its own does run: tmux on its socket, screen in

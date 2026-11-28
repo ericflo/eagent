@@ -502,6 +502,12 @@ func ExpandHome(dir string) string {
 func KillSocket(socket string) {
 	cmd, cancel := bounded(helperTimeout, "tmux", "-L", socket, "kill-server")
 	defer cancel()
+	if cmd.Err != nil {
+		// Not this process's to end (a test binary and the live socket):
+		// its socket file is not this process's to remove either. With
+		// the file gone, the eagent that owns the server starts another.
+		return
+	}
 	_ = cmd.Run()
 	dir := os.Getenv("TMUX_TMPDIR")
 	if dir == "" {
