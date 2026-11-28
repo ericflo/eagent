@@ -404,7 +404,7 @@ func parseArgs(fs *flag.FlagSet, args []string) ([]string, int, error) {
 		}
 		rest := fs.Args()
 		// flag.Parse stops at a "--" and drops it.
-		if n := len(args) - len(rest); n > 0 && args[n-1] == "--" {
+		if endsFlags(fs, args[:len(args)-len(rest)]) {
 			before = len(positional)
 			positional = append(positional, rest...)
 			break
@@ -419,6 +419,28 @@ func parseArgs(fs *flag.FlagSet, args []string) ([]string, int, error) {
 		before = len(positional)
 	}
 	return positional, before, nil
+}
+
+// endsFlags says whether the arguments fs.Parse took end with the "--"
+// that ends the flags. A "--" can also be the value of the flag before
+// it, so they are walked as the flag package takes them: a flag that
+// needs a value and has none after an "=" takes the next argument.
+func endsFlags(fs *flag.FlagSet, taken []string) bool {
+	for i := 0; i < len(taken); i++ {
+		if taken[i] == "--" {
+			return true
+		}
+		name := strings.TrimPrefix(strings.TrimPrefix(taken[i], "-"), "-")
+		if strings.Contains(name, "=") {
+			continue
+		}
+		if f := fs.Lookup(name); f != nil {
+			if b, ok := f.Value.(interface{ IsBoolFlag() bool }); !ok || !b.IsBoolFlag() {
+				i++ // its value
+			}
+		}
+	}
+	return false
 }
 
 func readAll(f *os.File) ([]byte, error) {
