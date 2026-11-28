@@ -50,7 +50,12 @@ func TestATestBinaryRunsNothingOfThePersonRunningIt(t *testing.T) {
 			return Tmux{}.Start(Target("1", "claude"), project, []string{"claude"}, nil)
 		},
 		"a session on the live socket is ended": func() error { return Tmux{}.Kill(Target("1", "claude")) },
-		"screen starts a session":               func() error { return Screen{}.Start(Target("1", "claude"), project, []string{"claude"}, nil) },
+		"tmux's default server is asked": func() error {
+			cmd, cancel := bounded(time.Second, "tmux", "-L", "default", "list-sessions")
+			defer cancel()
+			return cmd.Run()
+		},
+		"screen starts a session": func() error { return Screen{}.Start(Target("1", "claude"), project, []string{"claude"}, nil) },
 		"an agent is launched": func() error {
 			_, _, err := Launch(Spec{Session: "1", Name: "claude", Dir: project, Profile: config.BuiltinRelayProfiles()["claude"]}, "", false)
 			return err

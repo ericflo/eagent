@@ -133,7 +133,8 @@ var screenDirAtStart = os.Getenv("SCREENDIR")
 // session by way of the real code used to start a real agent on that
 // person's live socket, signed in as them, and nothing stopped it when
 // the test ended. What a test binary runs: a stand-in the test put under
-// the temp directory, tmux on a socket the test named, and screen in a
+// the temp directory, tmux on a socket the test named (never the live one,
+// nor tmux's default server, which is that person's), and screen in a
 // folder (SCREENDIR) the test named. A test of the real agents says so
 // with EAGENT_LIVE_RELAY=1, and still keeps to its own socket.
 func offLimits(program string, args []string) error {
@@ -148,7 +149,7 @@ func offLimits(program string, args []string) error {
 	case strings.HasPrefix(program, tmp+string(filepath.Separator)):
 		return nil
 	case name == "tmux":
-		if len(args) > 1 && args[0] == "-L" && args[1] != liveSocket {
+		if len(args) > 1 && args[0] == "-L" && args[1] != liveSocket && args[1] != "default" {
 			return nil
 		}
 	case name == "screen":
