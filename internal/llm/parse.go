@@ -285,7 +285,8 @@ func RepairLeakedArgs(obj map[string]any) bool {
 
 // leakedPairs returns the key/value pairs of tail when it is nothing but
 // whole pairs of leaked argument markup, each key one word, with only
-// space around them; nil otherwise.
+// space around them and at most the markup's own end of the call after
+// them; nil otherwise.
 func leakedPairs(tail string) [][2]string {
 	var pairs [][2]string
 	at := 0
@@ -297,7 +298,7 @@ func leakedPairs(tail string) [][2]string {
 		pairs = append(pairs, [2]string{key, strings.TrimSpace(tail[m[4]:m[5]])})
 		at = m[1]
 	}
-	if strings.TrimSpace(tail[at:]) != "" {
+	if rest := strings.TrimSpace(tail[at:]); rest != "" && rest != "</tool_call>" {
 		return nil
 	}
 	return pairs

@@ -103,8 +103,11 @@ func TestARecordedRefusalRendersTheSameOnEveryCallToATextOnlyModel(t *testing.T)
 	}
 }
 
-// The same when the call fails for good after the refusal: there is no
-// response to carry it, so the caller asks the client, once.
+// The same when the call fails for good after the refusal, for a reason
+// of its own (here no credits): there is no response to carry it, so the
+// caller asks the client, once. (A failure that passes, such as an
+// overloaded server, says nothing of the request, and nothing is kept for
+// it: review18_test.go.)
 func TestARefusalIsStillReportedWhenTheCallThenFails(t *testing.T) {
 	dir := t.TempDir()
 	bad := append(pngOf(t, 11, 11), []byte("trailing bytes the provider dislikes")...)
@@ -120,8 +123,8 @@ func TestARefusalIsStillReportedWhenTheCallThenFails(t *testing.T) {
 			fmt.Fprint(w, `{"type":"error","error":{"type":"invalid_request_error","message":"Could not process image"}}`)
 			return
 		}
-		w.WriteHeader(503)
-		fmt.Fprint(w, `{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}`)
+		w.WriteHeader(402)
+		fmt.Fprint(w, `{"type":"error","error":{"type":"billing_error","message":"Your credit balance is too low."}}`)
 	}))
 	t.Cleanup(srv.Close)
 	c := NewClient(Endpoint{Protocol: ProtocolAnthropic, BaseURL: srv.URL, Model: "claude-x", APIKey: "k"})

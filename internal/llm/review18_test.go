@@ -14,20 +14,22 @@ import (
 
 // The eighteenth review, finding 15. A provider refuses a request in
 // words that read as a complaint about a picture, or as a model that
-// takes none, and the retry with the pictures left out is refused in the
-// same way, or gets no answer: nothing shows that the complaint was about
-// a picture. No picture is written down as refused for it, and the model
-// is not taken for text-only: the next call sends the pictures again.
-// (The pictures were written down as refused before the retry, also ones
-// the provider had taken before, and the record then hid them from every
-// later call and route as "the provider refused it"; a client found
-// text-only that way sent no picture again.)
+// takes none, and the call then fails with the pictures left out in a way
+// that says nothing of the request: refused the same, rate-limited,
+// overloaded, or with no answer. Nothing shows that the complaint was
+// about a picture. No picture is written down as refused for it, and the
+// model is not taken for text-only: the next call sends the pictures
+// again. (The pictures were written down as refused before the retry,
+// also ones the provider had taken before, and the record then hid them
+// from every later call and route as "the provider refused it"; a client
+// found text-only that way sent no picture again.)
 func TestARefusalThatLeavingThePicturesOutDoesNotGetPastIsNotAboutThem(t *testing.T) {
 	const (
 		limit    = `{"error":{"message":"Llama-3.2-90B-Vision-Instruct: max_tokens (32768) exceeds maximum output tokens (8192)","type":"invalid_request_error"}}`
 		content  = `{"error":{"message":"Invalid content: tool_call_id is required for a tool message.","type":"invalid_request_error"}}`
 		tooLarge = `{"error":{"message":"Request body exceeds the 8 MiB limit.","type":"invalid_request_error"}}`
 		badImage = `{"error":{"message":"Invalid image.","type":"invalid_request_error","code":"invalid_image"}}`
+		busy     = `{"error":{"message":"The service is busy; try again shortly.","type":"server_error"}}`
 	)
 	refuse := func(status int, body string) func(http.ResponseWriter) {
 		return func(w http.ResponseWriter) { w.WriteHeader(status); fmt.Fprint(w, body) }
@@ -47,6 +49,10 @@ func TestARefusalThatLeavingThePicturesOutDoesNotGetPastIsNotAboutThem(t *testin
 		{"a fault of the request's own, in words a text-only model uses", []func(http.ResponseWriter){refuse(400, content)}},
 		{"too large, then the same fault with the new picture left out", []func(http.ResponseWriter){refuse(413, tooLarge), refuse(400, content)}},
 		{"a picture named, then no answer without it", []func(http.ResponseWriter){refuse(400, badImage), drop}},
+		{"a picture named, then a rate limit without it", []func(http.ResponseWriter){refuse(400, badImage), refuse(429, busy)}},
+		{"a picture named, then the provider overloaded without it", []func(http.ResponseWriter){refuse(400, badImage), refuse(503, busy)}},
+		{"that limit with the new picture left out too, then a rate limit with none", []func(http.ResponseWriter){refuse(400, limit), refuse(400, limit), refuse(429, busy)}},
+		{"words a text-only model uses, then a rate limit without pictures", []func(http.ResponseWriter){refuse(400, content), refuse(429, busy)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -119,5 +125,10 @@ func TestTextThatNamesTheLeakedArgumentMarkupIsNotCut(t *testing.T) {
 	obj, err := ArgsObject(json.RawMessage(`{"tasks":"[\"t1\"]\n<arg_key>timeout_seconds</arg_key>\n<arg_value>600</arg_value>\n<arg_key>mode</arg_key><arg_value>queue</arg_value>\n"}`))
 	if err != nil || len(obj) != 3 || obj["timeout_seconds"] != int64(600) || obj["mode"] != "queue" || fmt.Sprint(obj["tasks"]) != "[t1]" {
 		t.Errorf("a leak was not mended: %#v, %v", obj, err)
+	}
+	// So is one that runs on to the end of the model's own call markup.
+	obj, err = ArgsObject(json.RawMessage(`{"tasks":"[\"t1\"]<arg_key>timeout_seconds</arg_key><arg_value>600</arg_value>\n</tool_call>"}`))
+	if err != nil || len(obj) != 2 || obj["timeout_seconds"] != int64(600) || fmt.Sprint(obj["tasks"]) != "[t1]" {
+		t.Errorf("a leak that ends in </tool_call> was not mended: %#v, %v", obj, err)
 	}
 }

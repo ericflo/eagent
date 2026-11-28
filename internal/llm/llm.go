@@ -769,8 +769,8 @@ func tooLarge(err error) bool {
 
 // TakeRefusedImages returns the pictures a provider refused that no
 // response has reported: those of a call that left a picture out and then
-// failed for another reason. A caller that keeps a record asks after a
-// failed call, so the refusal is written down all the same.
+// failed for a reason of its own. A caller that keeps a record asks after
+// a failed call, so the refusal is written down all the same.
 func (c *Client) TakeRefusedImages() []string { return c.images.report() }
 
 // Complete performs one model call with retries on transient failures.
@@ -803,17 +803,20 @@ func (c *Client) Complete(ctx context.Context, in Request, obs *Observer) (*Resp
 		resp, err := c.once(callCtx, req, obs)
 		var ae *APIError
 		// What a refusal over pictures shows is kept only once the
-		// provider answers something else with them left out; a retry
-		// refused over pictures again, or one that gets no answer, shows
-		// nothing (the words may name a picture and mean another limit).
-		// bad are the pictures the provider refused for themselves,
-		// written down as refused when the call then goes through or
-		// fails for another reason. held are those left out of a request
-		// too large, which may be so for its text alone: written down
-		// only when the call goes through. found is this call taking the
-		// model for text-only.
+		// provider answers something else with them left out. A retry
+		// refused over pictures again shows nothing (the words may name
+		// a picture and mean another limit), and neither does a failure
+		// that passes (a rate limit, an overloaded server) or no answer:
+		// none of those is about the request. bad are the pictures the
+		// provider refused for themselves, written down as refused when
+		// the call then goes through or fails for a reason of its own
+		// (no credits, a conversation too long). held are those left out
+		// of a request too large, which may be so for its text alone:
+		// written down only when the call goes through. textOnly is this
+		// call taking the model for one that takes no pictures, kept as
+		// bad is.
 		var bad, held []string
-		found := false
+		textOnly := false
 		if err != nil && hasImages(req) && errors.As(err, &ae) && (ae.RejectsImages() || ae.Status == 413) && !ae.tooLong() {
 			if ae.badImage() || tooLarge(err) {
 				// A picture was refused (undecodable, too big for a limit
@@ -847,8 +850,8 @@ func (c *Client) Complete(ctx context.Context, in Request, obs *Observer) (*Resp
 					} else {
 						// A text-only model: none held was refused for
 						// itself, and the request renders as later ones do.
-						held = nil
-						if found = c.rejectsImages.CompareAndSwap(false, true); found && c.OnRetry != nil {
+						held, textOnly = nil, true
+						if c.OnRetry != nil {
 							c.OnRetry(attempt, fmt.Errorf("%s does not accept images; sending the text alone", c.Endpoint.Model), 0)
 						}
 						req = withoutImages(c.images.leaveOut(fitImages(in, c.Endpoint.Protocol).WithRefused(bad)))
@@ -857,10 +860,11 @@ func (c *Client) Complete(ctx context.Context, in Request, obs *Observer) (*Resp
 					resp, err = c.once(callCtx, req, obs)
 				}
 			} else {
-				if found = c.rejectsImages.CompareAndSwap(false, true); found && c.OnRetry != nil {
-					// A text-only model: say so once and go on without
-					// pictures, on this call and every later one through
-					// this client.
+				// A text-only model: say so and go on without pictures,
+				// on this call and, once that is kept, on every later one
+				// through this client.
+				textOnly = true
+				if c.OnRetry != nil {
 					c.OnRetry(attempt, fmt.Errorf("%s does not accept images; sending the text alone", c.Endpoint.Model), 0)
 				}
 				req = withoutImages(req)
@@ -868,8 +872,13 @@ func (c *Client) Complete(ctx context.Context, in Request, obs *Observer) (*Resp
 				resp, err = c.once(callCtx, req, obs)
 			}
 		}
-		if err == nil {
+		if err == nil || errors.As(err, &ae) && !ae.Retryable() && !(ae.RejectsImages() && !ae.tooLong()) {
 			c.images.refuse(bad)
+			if textOnly {
+				c.rejectsImages.Store(true)
+			}
+		}
+		if err == nil {
 			c.images.refuse(held)
 			c.images.accept(imagePaths(req))
 			resp.RefusedImages = c.images.report()
@@ -881,11 +890,6 @@ func (c *Client) Complete(ctx context.Context, in Request, obs *Observer) (*Resp
 				resp.Model = c.Endpoint.Model
 			}
 			return resp, nil
-		}
-		if errors.As(err, &ae) && !(ae.RejectsImages() && !ae.tooLong()) {
-			c.images.refuse(bad) // it answered something else without them
-		} else if found {
-			c.rejectsImages.CompareAndSwap(true, false)
 		}
 		lastErr = err
 		if ctx.Err() != nil {
