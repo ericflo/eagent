@@ -1312,6 +1312,23 @@ queued:
 		}
 		r.appendOutcomeDirect(gone)
 	}
+	// A relay stopped while a start under its name was under way left what
+	// its agent was typed and has not shown to that start to settle
+	// (finishLaunch). A start still under way now is not recorded (late),
+	// so it settles nothing, and no resume looks at a stopped relay again:
+	// settled here, as that start would have.
+	var stopped []*state.Relay
+	r.relays.mu.Lock()
+	for _, job := range r.relays.launching {
+		if rel := r.st.Relays[job.replaces]; rel != nil && rel.Ended && job.wasActive && !slices.Contains(stopped, rel) {
+			stopped = append(stopped, rel)
+		}
+	}
+	r.relays.mu.Unlock()
+	slices.SortFunc(stopped, func(a, b *state.Relay) int { return strings.Compare(a.Name, b.Name) })
+	for _, rel := range stopped {
+		r.settleExited(rel)
+	}
 	// A send whose typing ended after the loop did (settleSend), into an
 	// agent that was stopped or had exited meanwhile (settleExited left it
 	// to its typing's end): nothing will confirm it, and that is recorded
@@ -1339,10 +1356,13 @@ queued:
 	slices.SortFunc(typed, func(a, b *sendQueue) int { return strings.Compare(a.typing, b.typing) })
 	for _, q := range typed {
 		d, _ := sendRecord(r.st, q.typing)
-		if r.leftToBrief(q.typing) != "" || r.hasOutcome(q.typing) || r.takeBack(q.goneRel, q.typing, d.Mode, q.gone) {
+		if r.leftToBrief(q.typing) != "" || r.hasOutcome(q.typing) {
 			continue
 		}
-		gone := goneUnconfirmed(q.goneRel.Name, q.typing, q.gone)
+		gone, took := r.takeBack(q.goneRel, q.typing, d.Mode, q.gone)
+		if !took {
+			gone = goneUnconfirmed(q.goneRel.Name, q.typing, q.gone)
+		}
 		if rel := r.st.Relays[q.goneRel.Name]; rel != nil && !rel.Ended && rel.State != "exited" {
 			gone.Time = rel.LastEventAt
 		}

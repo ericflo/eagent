@@ -518,9 +518,11 @@ func (r *Runtime) settleSend(q *sendQueue, h heldSend, res sendResult, untyped b
 		case gone != "" && !r.hasOutcome(h.id):
 			// For the record that was settled, not whatever holds the name
 			// now (a start under it since).
-			if !r.takeBack(goneRel, h.id, h.mode, gone) {
-				r.append(goneUnconfirmed(goneRel.Name, h.id, gone))
+			out, took := r.takeBack(goneRel, h.id, h.mode, gone)
+			if !took {
+				out = goneUnconfirmed(goneRel.Name, h.id, gone)
 			}
+			r.append(out)
 		}
 		r.applyWaitingRepick(q.name) // a typing that failed may have been all it waited on
 	})
@@ -1363,7 +1365,12 @@ func (r *Runtime) settleExited(rel *state.Relay, except ...string) {
 	for _, s := range unresolvedSends(r.st, rel) {
 		// (One with an outcome already, from a record of the name after
 		// rel, is not settled again: a send has one outcome.)
-		if !queued[s.ID] && !r.hasOutcome(s.ID) && !r.takeBack(rel, s.ID, s.Mode, how) {
+		if queued[s.ID] || r.hasOutcome(s.ID) {
+			continue
+		}
+		if out, took := r.takeBack(rel, s.ID, s.Mode, how); took {
+			r.append(out)
+		} else {
 			rest = append(rest, s.ID)
 		}
 	}
@@ -1372,23 +1379,24 @@ func (r *Runtime) settleExited(rel *state.Relay, except ...string) {
 	}
 }
 
-// takeBack settles a message held for the end of the turn of rel's agent,
-// which is gone (how), if it is still unclaimed in the spool: no hook took
-// it, and taken back none will (nor hand it to an agent started under this
-// name), so it certainly did not go: not_sent. False when it was not held
-// there (or a hook claimed it first), for the caller to report it
-// unconfirmed. The one take-back for an agent that ended: settleExited, and
-// settleSend for the hand-over being typed as it ended. (A start takes its
-// own back before its launch clears the spool: relayLaunch.takenBack. One
-// it took a moment ago, its record of that still to come, was taken back
-// all the same.) Loop goroutine.
-func (r *Runtime) takeBack(rel *state.Relay, id, mode, how string) bool {
+// takeBack takes back a message held for the end of the turn of rel's
+// agent, which is gone (how), if it is still unclaimed in the spool: no
+// hook took it, and taken back none will (nor hand it to an agent started
+// under this name), so it certainly did not go: not_sent, the outcome
+// returned for the caller to record. False when it was not held there (or
+// a hook claimed it first), for the caller to report it unconfirmed. The
+// one take-back for an agent that ended: settleExited, and settleSend (or
+// finish, once the loop has ended) for the hand-over being typed as it
+// ended. (A start takes its own back before its launch clears the spool:
+// relayLaunch.takenBack. One it took a moment ago, its record of that
+// still to come, was taken back all the same.)
+func (r *Runtime) takeBack(rel *state.Relay, id, mode, how string) (event.Event, bool) {
 	if mode != "after_turn" || rel == nil {
-		return false
+		return event.Event{}, false
 	}
 	spool := SpoolOf(r.sess.Path, rel)
 	if spool == "" {
-		return false
+		return event.Event{}, false
 	}
 	if !relay.Unspool(spool, id) {
 		r.relays.mu.Lock()
@@ -1396,11 +1404,10 @@ func (r *Runtime) takeBack(rel *state.Relay, id, mode, how string) bool {
 		took := job != nil && slices.Contains(job.takenBack, id)
 		r.relays.mu.Unlock()
 		if !took {
-			return false
+			return event.Event{}, false
 		}
 	}
-	r.append(event.New(event.RelayDelivered, event.ActorHarness, event.RelayDeliveredData{Name: rel.Name, ID: id, OK: false, Outcome: event.DeliveryNotSent, Detail: "it was held for the end of the agent's turn and taken back unread when the agent " + how}))
-	return true
+	return event.New(event.RelayDelivered, event.ActorHarness, event.RelayDeliveredData{Name: rel.Name, ID: id, OK: false, Outcome: event.DeliveryNotSent, Detail: "it was held for the end of the agent's turn and taken back unread when the agent " + how}), true
 }
 
 // briefedSends are the sends rel still waits on that are left to the brief
