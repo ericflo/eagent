@@ -90,6 +90,14 @@ func TestARouteWrittenWholeCanBeRemovedInTheApp(t *testing.T) {
 				func(c config.Config) bool {
 					return c.Summarizer.Model == nil && c.Summarizer.Mode == config.SummarizerDedicated
 				}},
+			{"the summarizer's own model, which has a fallback", "/summarizer/model/",
+				func(c *config.Config) {
+					inner, r := second, second
+					inner.Model = "zai-org/GLM-5.1"
+					r.Fallback = &inner
+					c.Summarizer = config.Summarizer{Mode: config.SummarizerDedicated, Model: &r}
+				},
+				func(c config.Config) bool { return c.Summarizer.Model == nil }},
 		} {
 			t.Run(how+", "+c.name, func(t *testing.T) {
 				project := r19Project(t, how, c.edit)
@@ -138,32 +146,44 @@ func TestARouteWrittenWholeCanBeRemovedInTheApp(t *testing.T) {
 	}
 }
 
-// The same removal with a layer over the file that gives a route in the
-// same place: a saved preset in force that has a fallback, or a variable
-// that gives the summarizer a route. What the file spelled as empty clears
-// nothing in a layer over it, so the route is removed all the same, and
-// the file still loads once that layer is gone. (Judged by the whole
-// configuration, the nulls were kept as if they cleared that layer's
-// route: the summarizer's removal was refused, and the fallback's wrote a
-// file that loads only under that saved preset.)
-func TestARouteWrittenWholeCanBeRemovedUnderALayerThatGivesOne(t *testing.T) {
+// The same removal where a layer gives a route in the same place: the
+// preset the file names, or one a variable or a saved preset names, or a
+// saved preset or a variable itself. The file's route goes all the same,
+// and the route there is then the layers' as a whole. The file loads with
+// that layer and without it, and the app can still read it. (Kept, what
+// the file had spelled as empty stood over whatever the layers gave: the
+// removal was refused, or wrote a file that loads only under that layer
+// and that the app could not read again.)
+func TestARouteWrittenWholeCanBeRemovedWhereALayerGivesOne(t *testing.T) {
 	second := config.ModelRoute{Protocol: "openai-chat", BaseURL: "https://api.deepinfra.com/v1/openai", Model: "zai-org/GLM-5.2", APIKeyEnv: "DEEPINFRA_API_KEY"}
+	fallback := func(c *config.Config) { r := second; c.Model.Fallback = &r }
 	for _, c := range []struct {
-		name, prefix, variable, value string
-		edit                          func(*config.Config)
+		name, how, prefix, variable, value string
+		edit                               func(*config.Config)
 	}{
-		{"the fallback, under a saved preset that has one", "/model/fallback/", "EAGENT_CONFIG", "mine",
-			func(c *config.Config) { r := second; c.Model.Fallback = &r }},
-		{"the summarizer's own model, under a variable for its effort", "/summarizer/model/", "EAGENT_SUMMARIZER_REASONING_EFFORT", "low",
+		{"the fallback, under the preset the file names", "write", "/model/fallback/", "", "",
+			func(c *config.Config) {
+				config.Presets["openai-high"](c)
+				c.Preset = "openai-high"
+				fallback(c)
+			}},
+		{"the fallback, under a preset a variable names", "pin", "/model/fallback/", "EAGENT_PRESET", "openai-high", fallback},
+		{"the fallback, under a saved preset that names a preset", "pin", "/model/fallback/", "EAGENT_CONFIG", "names-a-preset", fallback},
+		{"the fallback, under a saved preset that has one", "write", "/model/fallback/", "EAGENT_CONFIG", "has-a-fallback", fallback},
+		{"the summarizer's own model, under a variable for its effort", "write", "/summarizer/model/", "EAGENT_SUMMARIZER_REASONING_EFFORT", "low",
 			func(c *config.Config) {
 				r := second
 				c.Summarizer = config.Summarizer{Mode: config.SummarizerDedicated, Model: &r}
 			}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			project := r19Project(t, "write", c.edit)
-			r16Bundle(t, project, "mine", `{"model":{"fallback":{"protocol":"openai-chat","base_url":"https://api.together.xyz/v1","model":"zai-org/GLM-5.3","api_key_env":"TOGETHER_API_KEY"}}}`)
-			t.Setenv(c.variable, c.value)
+			project := r19Project(t, c.how, c.edit)
+			r16Bundle(t, project, "names-a-preset", `{"preset":"openai-high"}`)
+			r16Bundle(t, project, "has-a-fallback", `{"model":{"fallback":{"protocol":"openai-chat","base_url":"https://api.together.xyz/v1","model":"zai-org/GLM-5.3","api_key_env":"TOGETHER_API_KEY"}}}`)
+			t.Setenv("OPENROUTER_API_KEY", "x")
+			if c.variable != "" {
+				t.Setenv(c.variable, c.value)
+			}
 			s := &Service{Project: project}
 			if err := tryApply(t, s, r19UnsetAll(t, s, c.prefix)...); err != nil {
 				t.Fatalf("removing it is refused: %v", err)
@@ -173,11 +193,60 @@ func TestARouteWrittenWholeCanBeRemovedUnderALayerThatGivesOne(t *testing.T) {
 			if v, written := pointerValue(values, strings.TrimSuffix(c.prefix, "/")); written {
 				t.Errorf("the file still holds %v there", v)
 			}
-			os.Unsetenv(c.variable)
-			if _, err := config.Load(project, ""); err != nil {
-				t.Errorf("without %s the file no longer loads: %v", c.variable, err)
+			if _, err := s.RemoteSnapshot(s.Grant()); err != nil {
+				t.Errorf("the app can no longer read the settings: %v", err)
+			}
+			if c.variable != "" {
+				os.Unsetenv(c.variable)
+				if _, err := config.Load(project, ""); err != nil {
+					t.Errorf("without %s the file no longer loads: %v", c.variable, err)
+				}
 			}
 		})
+	}
+}
+
+// And beside an unset of the preset the file names, in either order.
+func TestARouteWrittenWholeCanBeRemovedBesideAnUnsetOfThePreset(t *testing.T) {
+	for _, presetFirst := range []bool{true, false} {
+		project := r19Project(t, "write", func(c *config.Config) {
+			config.Presets["openai-high"](c)
+			c.Preset = "openai-high"
+			c.Model.Fallback = &config.ModelRoute{Protocol: "openai-chat", BaseURL: "https://api.deepinfra.com/v1/openai", Model: "zai-org/GLM-5.2", APIKeyEnv: "DEEPINFRA_API_KEY"}
+		})
+		s := &Service{Project: project}
+		edits := r19UnsetAll(t, s, "/model/fallback/")
+		if preset := (control.Edit{Op: "unset", Key: "/preset"}); presetFirst {
+			edits = append([]control.Edit{preset}, edits...)
+		} else {
+			edits = append(edits, preset)
+		}
+		if err := tryApply(t, s, edits...); err != nil {
+			t.Errorf("with the preset unset first %v, the removal is refused: %v", presetFirst, err)
+		} else if cfg, err := config.Load(project, ""); err != nil || cfg.Model.Fallback != nil {
+			t.Errorf("with the preset unset first %v: the file loads with %v, fallback %+v; want none", presetFirst, err, cfg.Model.Fallback)
+		}
+	}
+}
+
+// The main model's route is not one the app removes: there is always one,
+// and each field of it is the file's or a layer's on its own. With every
+// field of it the app shows unset in a file written whole, what that file
+// says of its fallback (it has none, whatever a layer gives) is still
+// there.
+func TestTheMainModelsFieldsUnsetLeaveWhatTheFileSaysOfItsFallback(t *testing.T) {
+	project := r19Project(t, "write", func(*config.Config) {})
+	s := &Service{Project: project}
+	if err := tryApply(t, s, r19UnsetAll(t, s, "/model/")...); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := os.ReadFile(config.File(project))
+	values, err := fileValues(string(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, written := pointerValue(values, "/model/fallback"); !written || v != nil {
+		t.Errorf("the file no longer says the main model has no fallback:\n%s", raw)
 	}
 }
 

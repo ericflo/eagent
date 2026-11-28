@@ -466,47 +466,44 @@ func setPointer(m map[string]any, p string, value any, unset bool) {
 	edit(m, parts)
 }
 
-// asFile is values as loading reads a project file.
-func asFile(values map[string]any) map[string]json.RawMessage {
-	file := map[string]json.RawMessage{}
-	b, _ := json.Marshal(values)
-	_ = json.Unmarshal(b, &file)
-	return file
-}
-
 // loaded is the configuration a project file holding values would give,
 // over the layers in force here.
 func (s *Service) loaded(values map[string]any) (config.Config, error) {
-	return config.LoadBundleWithFile(s.Project, s.Preset, s.Bundle, asFile(values))
+	file := map[string]json.RawMessage{}
+	b, _ := json.Marshal(values)
+	_ = json.Unmarshal(b, &file)
+	return config.LoadBundleWithFile(s.Project, s.Preset, s.Bundle, file)
 }
 
-// dropSpentRoutes removes each route above key that an unset has left
-// with nothing but nulls, where the built-in preset laid under the file
-// gives no route for them to stand over. A file written whole
-// (config.Write, a pinned save) spells a route's empty fields as nulls,
-// which the app is not shown as saved and does not unset: with every
-// value of a fallback or of the summarizer's own model unset, they are
-// all that is left of it, an empty route that does not load. Over a
-// route the preset gives, what is left still says which of its fields
-// the file clears, and stays. A layer over the file (a saved preset, a
-// variable) is not asked: a null in the file clears nothing there.
-func (s *Service) dropSpentRoutes(values map[string]any, key string) {
-	for i := strings.LastIndex(key, "/"); i > 0; i = strings.LastIndex(key, "/") {
-		key = key[:i]
-		v, _ := pointerValue(values, key)
-		route, spent := v.(map[string]any)
-		for _, field := range route {
-			spent = spent && field == nil
-		}
-		if !spent || !isRoute(key) {
-			continue
-		}
-		below := config.Defaults()
-		if laid, _, _ := config.LaidPreset(s.Project, asFile(values)); laid != "" {
-			config.Presets[laid](&below)
-		}
-		if routeAt(below, key) == nil {
-			setPointer(values, key, nil, true)
+// dropSpentRoutes removes each fallback, and the summarizer's own model,
+// whose model the edits unset and which they leave with nothing but
+// nulls. A file written whole (config.Write, a pinned save) spells a
+// route's empty fields as nulls, which the app is not shown as saved and
+// does not unset: with every value of the route unset they are all that
+// is left of it. They were said of the model the file named there, and
+// go with it: the route is then the layers' as a whole, as when a file
+// written by hand has its last field there unset. Nulls beside a model
+// the edits leave alone, or one a layer names, still say which fields
+// the file clears there, and stay. So does the main model's route: there
+// is always one, and what the file says of it (that it has no fallback)
+// holds whatever model runs.
+func dropSpentRoutes(values map[string]any, edits []control.Edit) {
+	unset := func(key string) bool {
+		return slices.ContainsFunc(edits, func(e control.Edit) bool { return e.Key == key && e.Op == "unset" })
+	}
+	for _, e := range edits {
+		// Each route above an edited key, the innermost first: a route
+		// whose fallback goes can be left with nothing itself.
+		for key, i := e.Key, strings.LastIndex(e.Key, "/"); i > 0; i = strings.LastIndex(key, "/") {
+			key = key[:i]
+			v, _ := pointerValue(values, key)
+			route, spent := v.(map[string]any)
+			for _, field := range route {
+				spent = spent && field == nil
+			}
+			if spent && key != "/model" && unset(key+"/model") {
+				setPointer(values, key, nil, true)
+			}
 		}
 	}
 }
@@ -976,10 +973,8 @@ func (s *Service) prepare(p control.Proposal, grant control.Grant, undo bool, in
 			continue
 		}
 		setPointer(values, e.Key, e.Value, e.Op == "unset")
-		if e.Op == "unset" {
-			s.dropSpentRoutes(values, e.Key)
-		}
 	}
+	dropSpentRoutes(values, p.Edits)
 	// Picks are compared with the layers the file builds on, which the
 	// summarizer's route above is seeded from: what the environment makes
 	// of a route is not the file's.
