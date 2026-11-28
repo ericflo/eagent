@@ -668,18 +668,25 @@ func (r *Runtime) beginLaunch(job *relayLaunch, replaces string) {
 	if rel := r.st.Relays[replaces]; replaces != "" && rel != nil && rel.Active() {
 		job.wasActive = true
 	}
-	// The launch clears the spool under the agent's name. What the agent
-	// last under that name still holds there for the end of a turn, with
-	// no outcome yet, is taken back first (run) and recorded as not sent:
-	// a running agent's, on a restart, and after a stop the one that was
-	// being handed over as the agent was stopped (settleExited left it to
-	// its typing's end). One left to the brief of the switch that handed
-	// that agent's work over stays the brief's: the record says which, in
-	// a resumed session too.
+	// The launch clears the spool under the agent's name. What is held
+	// there for the end of a turn with no outcome yet is taken back first
+	// (run) and recorded as not sent: all a running agent holds, on a
+	// restart, and after a stop the one message that was being handed
+	// over as the agent was stopped (settleExited left it to its typing's
+	// end). Nothing else of a stopped agent's: what the record still
+	// holds for it was left to the brief of the switch that handed its
+	// work over, as a message that switch was still typing is.
 	if prev := r.st.Relays[job.name]; prev != nil {
-		briefed := briefedSends(r.st, prev)
+		typing := map[string]bool{}
+		r.relays.mu.Lock()
+		for _, q := range r.relays.queues {
+			if q.goneRel == prev && q.typing != "" {
+				typing[q.typing] = true
+			}
+		}
+		r.relays.mu.Unlock()
 		for _, s := range unresolvedSends(r.st, prev) {
-			if s.Mode == "after_turn" && !slices.Contains(briefed, s.ID) {
+			if s.Mode == "after_turn" && (prev.Active() || typing[s.ID]) && r.leftToBrief(s.ID) == "" {
 				job.spooled = append(job.spooled, s.ID)
 			}
 		}

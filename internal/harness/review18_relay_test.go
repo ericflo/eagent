@@ -295,3 +295,85 @@ func TestAMessageASwitchsBriefCarriedStaysTheBriefsWhenItsFirstAgentIsStartedAga
 		}
 	})
 }
+
+// eagent switches from Claude to Codex and later brings Claude back on its
+// own conversation. A message is then held for the end of Claude's turn
+// when Claude is restarted: the restart clears the spool it waits in, so
+// it is taken back first and recorded as not sent, as for any running
+// agent. (Asked of the record, "left to a switch's brief" was true of
+// every message to an agent that had once been handed over: the message
+// was deleted unread and recorded as unconfirmed, with no way to retry.)
+func TestAHeldMessageOfAnAgentBroughtBackAfterASwitchIsTakenBackAtItsRestart(t *testing.T) {
+	setFor(t, &oldSendSettle, 50*time.Millisecond)
+	var rt *Runtime
+	back := &r17HeldSeat{fakeSeat: newFakeSeat("three"), entered: make(chan string, 1), release: make(chan struct{})}
+	close(back.release)
+	back.spool = func() string { return filepath.Join(rt.sess.Path, "relays", "claude", "after_turn") }
+	g := useGatedLaunches(t, []relaySeat{newFakeSeat("one"), newFakeSeat("two"), back, newFakeSeat("four")}, nil)
+	gated := launchRelay
+	setFor(t, &launchRelay, func(spec relay.Spec, innerID string, resume bool) (relaySeat, relay.Started, error) {
+		list, _ := os.ReadDir(spec.Spool)
+		for _, e := range list {
+			_ = os.Remove(filepath.Join(spec.Spool, e.Name()))
+		}
+		return gated(spec, innerID, resume)
+	})
+	t.Setenv("EAGENT_TEST_KEY", "x")
+	relayAgentHomes(t)
+	var err error
+	rt, err = New(testConfig("http://127.0.0.1:1"), Options{Project: t.TempDir(), Relay: "claude", Interactive: true}, &fakeUI{input: make(chan string, 16)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ended := make(chan struct{})
+	go func() { rt.Run(ctx); close(ended) }()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-ended:
+		case <-time.After(20 * time.Second):
+			t.Error("the session did not stop")
+		}
+	})
+	control := func(what, name string, args map[string]any) {
+		t.Helper()
+		done := relayToolAsync(rt, args)
+		g.waitEntered(t)
+		g.release <- struct{}{}
+		recv(t, done, what)
+		waitFor(t, what, func() (ok bool) {
+			rt.sync(func() { rel := rt.st.Relays[name]; ok = rel != nil && rel.Active() })
+			return ok
+		})
+	}
+	rt.sync(func() { rt.st.Relays["claude"].InnerID = "conversation-1" })
+	control("the switch to Codex", "codex", map[string]any{"action": "switch", "profile": "codex"})
+	control("Claude brought back", "claude", map[string]any{"action": "restart", "relay": "claude"})
+	var seq int64
+	rt.sync(func() {
+		rt.st.Relays["claude"].State = "working"
+		d := event.UserMessageData{Text: "then run the linter", Delivery: "after_turn"}
+		ev := rt.append(event.New(event.UserMessage, event.ActorUser, d))
+		seq = ev.Seq
+		rt.forwardUserMessage(rt.st.Relays["claude"], ev.Seq, d)
+	})
+	id := recv(t, back.entered, "the message held for the end of Claude's turn")
+	waitFor(t, "its hand-over to end", func() (ok bool) {
+		rt.relays.mu.Lock()
+		defer rt.relays.mu.Unlock()
+		for _, q := range rt.relays.queues {
+			if q.typing == id {
+				return false
+			}
+		}
+		return true
+	})
+	control("Claude's restart", "claude", map[string]any{"action": "restart", "relay": "claude"})
+	var o state.SendOutcome
+	var receipt string
+	rt.sync(func() { o, receipt = rt.st.SendOutcome(id), sendsReceipt(rt.st, map[string]int64{id: seq}, seq) })
+	if o != state.SendNotSent || receipt != "failed" {
+		t.Errorf("the message is recorded as %q and the phone shows it as %q; want not sent, failed (which offers to send it again)", o, receipt)
+	}
+}
