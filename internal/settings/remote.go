@@ -476,21 +476,20 @@ func (s *Service) loaded(values map[string]any) (config.Config, error) {
 }
 
 // dropSpentRoutes removes each fallback, and the summarizer's own model,
-// whose model the edits unset and which they leave with nothing but
-// nulls. A file written whole (config.Write, a pinned save) spells a
-// route's empty fields as nulls, which the app is not shown as saved and
-// does not unset: with every value of the route unset they are all that
-// is left of it. They were said of the model the file named there, and
-// go with it: the route is then the layers' as a whole, as when a file
-// written by hand has its last field there unset. Nulls beside a model
-// the edits leave alone, or one a layer names, still say which fields
-// the file clears there, and stay. So does the main model's route: there
-// is always one, and what the file says of it (that it has no fallback)
-// holds whatever model runs.
-func dropSpentRoutes(values map[string]any, edits []control.Edit) {
-	unset := func(key string) bool {
-		return slices.ContainsFunc(edits, func(e control.Edit) bool { return e.Key == key && e.Op == "unset" })
-	}
+// that the file before the edits (was) held written whole and that they
+// leave with nothing but nulls. A file written whole (config.Write, a
+// pinned save) spells a route's empty fields as nulls, among them, in
+// every route, whether it has a fallback of its own. The app is not
+// shown those as saved and does not unset them: with every value of the
+// route unset they are all that is left of it, an empty route that does
+// not load. They go with it, and the route is then the layers' as a
+// whole, as when a file written by hand has its last field there unset.
+// Nulls in a route that does not say whether it has a fallback were
+// written by hand, to clear part of the route a preset gives there, and
+// stay. So does the main model's route: there is always one, and what
+// the file says of it (that it has no fallback) holds whatever model
+// runs.
+func dropSpentRoutes(values, was map[string]any, edits []control.Edit) {
 	for _, e := range edits {
 		// Each route above an edited key, the innermost first: a route
 		// whose fallback goes can be left with nothing itself.
@@ -501,7 +500,7 @@ func dropSpentRoutes(values map[string]any, edits []control.Edit) {
 			for _, field := range route {
 				spent = spent && field == nil
 			}
-			if spent && key != "/model" && unset(key+"/model") {
+			if _, whole := pointerValue(was, key+"/fallback"); spent && whole && key != "/model" {
 				setPointer(values, key, nil, true)
 			}
 		}
@@ -974,7 +973,8 @@ func (s *Service) prepare(p control.Proposal, grant control.Grant, undo bool, in
 		}
 		setPointer(values, e.Key, e.Value, e.Op == "unset")
 	}
-	dropSpentRoutes(values, p.Edits)
+	was, _ := fileValues(res.File.Raw) // the file before this change
+	dropSpentRoutes(values, was, p.Edits)
 	// Picks are compared with the layers the file builds on, which the
 	// summarizer's route above is seeded from: what the environment makes
 	// of a route is not the file's.
@@ -988,7 +988,7 @@ func (s *Service) prepare(p control.Proposal, grant control.Grant, undo bool, in
 	// field kept for it, or a field unset from a whole route): that file
 	// loads only while a saved preset or a variable gives the rest, and
 	// without it cannot be read here at all.
-	if was, _ := fileValues(res.File.Raw); picks && needsPreset(values) && !needsPreset(was) {
+	if picks && needsPreset(values) && !needsPreset(was) {
 		err = &pickRefused{"the project file would leave a dedicated summarizer with only part of a model of its own, and would then load only while a saved preset or a variable gives the rest; nothing was changed"}
 		return
 	}

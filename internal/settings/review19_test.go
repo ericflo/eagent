@@ -141,6 +141,10 @@ func TestARouteWrittenWholeCanBeRemovedInTheApp(t *testing.T) {
 				if !reflect.DeepEqual(undone, was) {
 					t.Errorf("the undo leaves another configuration than there was:\n%s", raw)
 				}
+				// And removed again, from the file the undo wrote.
+				if err := tryApply(t, s, r19UnsetAll(t, s, c.prefix)...); err != nil {
+					t.Errorf("removing it again after the undo is refused: %v\n%s", err, raw)
+				}
 			})
 		}
 	}
@@ -247,6 +251,147 @@ func TestTheMainModelsFieldsUnsetLeaveWhatTheFileSaysOfItsFallback(t *testing.T)
 	}
 	if v, written := pointerValue(values, "/model/fallback"); !written || v != nil {
 		t.Errorf("the file no longer says the main model has no fallback:\n%s", raw)
+	}
+}
+
+// r19NoEffort is a file written by hand that clears one field of the
+// fallback its preset gives: that fallback runs with no effort, where the
+// preset's own runs at xhigh.
+const r19NoEffort = `{"preset":"openai-high","model":{"fallback":{"reasoning_effort":null}}}`
+
+// Only a route written whole takes its nulls with it. A null written by
+// hand over a preset's route is said of the preset's route, and is still
+// said of it when the app unsets what else the file had there: one part
+// it overrode, or a whole route the app itself put there since.
+func TestANullOverAPresetsRouteStaysWhenWhatTheFileHadBesideItIsUnset(t *testing.T) {
+	for _, c := range []struct {
+		name, file string
+		then       []control.Edit // made first, as a change of its own
+		unset      string
+	}{
+		{name: "nothing else, and the app unsets a model the file does not name", file: r19NoEffort, unset: "model"},
+		{name: "the route's model", file: `{"preset":"openai-high","model":{"fallback":{"model":"openai/gpt-6.1-sol","reasoning_effort":null}}}`, unset: "model"},
+		{name: "the route's address", file: `{"preset":"openai-high","model":{"fallback":{"base_url":"https://openrouter.ai/api/v1","reasoning_effort":null}}}`, unset: "base_url"},
+		{name: "a whole route the app added", file: r19NoEffort, then: []control.Edit{
+			{Op: "set", Key: "/model/fallback/base_url", Value: "https://api.deepinfra.com/v1/openai"},
+			{Op: "set", Key: "/model/fallback/model", Value: "zai-org/GLM-5.2"},
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			edits := []control.Edit{{Op: "unset", Key: "/model/fallback/" + c.unset}}
+			if c.then != nil {
+				edits = c.then
+			}
+			project, err := r17Apply(t, r17Case{file: c.file, env: map[string]string{"OPENROUTER_API_KEY": "x"}, edits: edits})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.then != nil {
+				s := &Service{Project: project}
+				if err := tryApply(t, s, r19UnsetAll(t, s, "/model/fallback/")...); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cfg, err := config.Load(project, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if fb := cfg.Model.Fallback; fb == nil || fb.Model != "openai/gpt-6-astra" || fb.ReasoningEffort != "" {
+				raw, _ := os.ReadFile(config.File(project))
+				t.Errorf("the fallback runs as %+v; want the preset's model, still with no effort:\n%s", fb, raw)
+			}
+		})
+	}
+}
+
+// And an undo puts those nulls back with the rest. The app gave the
+// fallback a model, or a whole route at another provider, over a file
+// that cleared the preset fallback's effort; undone, the preset's
+// fallback runs with no effort again.
+func TestUndoingARouteSetOverNullsLeavesTheNulls(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		edits []control.Edit
+	}{
+		{"a model", []control.Edit{{Op: "set", Key: "/model/fallback/model", Value: "openai/gpt-6.1-sol"}}},
+		{"a route at another provider", []control.Edit{
+			{Op: "set", Key: "/model/fallback/base_url", Value: "https://api.deepinfra.com/v1/openai"},
+			{Op: "set", Key: "/model/fallback/model", Value: "zai-org/GLM-5.2"},
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			project, err := r17Apply(t, r17Case{file: r19NoEffort, env: map[string]string{"OPENROUTER_API_KEY": "x"}, edits: c.edits})
+			if err != nil {
+				t.Fatalf("setup: %v", err)
+			}
+			s := &Service{Project: project}
+			desired, _ := os.ReadFile(config.File(project))
+			after, err := s.RemoteSnapshot(s.Grant())
+			if err != nil {
+				t.Fatal(err)
+			}
+			inverse, err := ConfigInverse(control.Proposal{Operation: "settings.apply", SchemaVersion: SchemaVersion, Edits: c.edits}, r19NoEffort, string(desired))
+			if err != nil {
+				t.Fatal(err)
+			}
+			inverse.SchemaVersion, inverse.ExpectedVersion = SchemaVersion, after.Snapshot.Version
+			raw, _, _, err := s.PrepareUndo(inverse, r19NoEffort, string(desired), s.Grant())
+			if err != nil {
+				t.Fatalf("the undo %v is refused: %v", inverse.Edits, err)
+			}
+			writeProjectFile(t, project, raw)
+			undone, err := config.Load(project, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if fb := undone.Model.Fallback; fb == nil || fb.Model != "openai/gpt-6-astra" || fb.ReasoningEffort != "" {
+				t.Errorf("undone, the fallback runs as %+v; want the preset's model with no effort, as before:\n%s", fb, raw)
+			}
+		})
+	}
+}
+
+// An undo that takes a route's values out of a file written whole since
+// removes the route too. The app added a fallback, the local editor then
+// saved the file pinned (whole, the fallback's empty fields spelled as
+// nulls), and the app's change is undone: there is no fallback again.
+// (Left to the nulls, the undo was refused: an empty route does not
+// load.)
+func TestUndoingAnAddedRouteInAFileWrittenWholeSinceRemovesIt(t *testing.T) {
+	add := []control.Edit{
+		{Op: "set", Key: "/model/fallback/base_url", Value: "https://api.deepinfra.com/v1/openai"},
+		{Op: "set", Key: "/model/fallback/model", Value: "zai-org/GLM-5.2"},
+	}
+	project, err := r17Apply(t, r17Case{file: `{}`, edits: add})
+	if err != nil {
+		t.Fatalf("setup: %v", err)
+	}
+	s := &Service{Project: project}
+	desired, _ := os.ReadFile(config.File(project))
+	cfg, err := config.Load(project, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	whole, _ := json.Marshal(cfg)
+	if _, err := s.Save(context.Background(), Request{Config: whole, Mode: "pin"}); err != nil {
+		t.Fatalf("setup: %v", err)
+	}
+	now, err := s.RemoteSnapshot(s.Grant())
+	if err != nil {
+		t.Fatal(err)
+	}
+	inverse, err := ConfigInverse(control.Proposal{Operation: "settings.apply", SchemaVersion: SchemaVersion, Edits: add}, `{}`, string(desired))
+	if err != nil {
+		t.Fatal(err)
+	}
+	inverse.SchemaVersion, inverse.ExpectedVersion = SchemaVersion, now.Snapshot.Version
+	raw, _, _, err := s.PrepareUndo(inverse, `{}`, string(desired), s.Grant())
+	if err != nil {
+		t.Fatalf("the undo %v is refused: %v", inverse.Edits, err)
+	}
+	writeProjectFile(t, project, raw)
+	if undone, err := config.Load(project, ""); err != nil || undone.Model.Fallback != nil {
+		t.Errorf("undone, the file loads with %v, fallback %+v; want none:\n%s", err, undone.Model.Fallback, raw)
 	}
 }
 
