@@ -193,10 +193,11 @@ type relayLaunch struct {
 	// is closed once that send is settled: a send cut off by the old
 	// agent's stop then joins held before the new agent is launched.
 	oldIdle <-chan struct{}
-	// spooled, for a restart, are the messages the record holds for the
-	// replaced agent's turn end; takenBack those of them run took back,
-	// unclaimed, from the spool the launch clears (relay.Unspool), under
-	// seats' lock, as finish reads them for a start it no longer waits for.
+	// spooled are the messages the record still holds, for the end of a
+	// turn, for the agent last under this name; takenBack those of them
+	// run took back, unclaimed, from the spool the launch clears
+	// (relay.Unspool), under seats' lock, as finish reads them for a
+	// start it no longer waits for.
 	spooled, takenBack []string
 	seats              *relaySeats
 	// tookBack has the loop record what run took back, and waits for it
@@ -769,7 +770,7 @@ func (job *relayLaunch) run() {
 	job.seat, job.started, job.err = job.launch(job.spec, innerID, job.resume && innerID != "")
 }
 
-// recordTakenBack records the messages a restart of the relay took back
+// recordTakenBack records the messages a start of the relay took back
 // unread from the spool as not sent, each once. Loop goroutine.
 func (r *Runtime) recordTakenBack(name string, ids []string) {
 	for _, id := range ids {
@@ -801,7 +802,7 @@ func (r *Runtime) finishLaunch(job *relayLaunch) (_ string, err error) {
 	held, job.held = job.held, nil
 	stopped := job.stopped
 	r.relays.mu.Unlock()
-	r.recordTakenBack(job.replaces, job.takenBack) // those run's own record did not reach
+	r.recordTakenBack(job.name, job.takenBack) // those run's own record did not reach
 	err = job.err
 	if err == nil {
 		rel := r.st.Relays[job.replaces]
