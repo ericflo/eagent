@@ -451,6 +451,90 @@ func TestASummarizerRouteWrittenWholeCanBeRemovedAfterTheAppGaveItAFallback(t *t
 	}
 }
 
+// A fallback written whole goes the same when it is removed in two
+// changes: under a preset that has a fallback of its own, the app can
+// unset the file's model there alone (the preset's then runs at the
+// file's address), and the rest afterwards. The file names no model
+// there by then, and the route is still one written whole. (Its nulls
+// stayed: the preset's fallback ran with no effort and no ceiling, and a
+// preset without a fallback could no longer be chosen.)
+func TestAFallbackWrittenWholeCanBeRemovedInTwoChanges(t *testing.T) {
+	project := r19Project(t, "write", func(c *config.Config) {
+		config.Presets["openai-high"](c)
+		c.Preset = "openai-high"
+		c.Model.Fallback = &config.ModelRoute{Protocol: "openai-chat", BaseURL: "https://api.deepinfra.com/v1/openai", Model: "zai-org/GLM-5.2", APIKeyEnv: "DEEPINFRA_API_KEY"}
+	})
+	t.Setenv("OPENROUTER_API_KEY", "x")
+	s := &Service{Project: project}
+	if err := tryApply(t, s, control.Edit{Op: "unset", Key: "/model/fallback/model"}); err != nil {
+		t.Fatalf("setup: %v", err)
+	}
+	if err := tryApply(t, s, r19UnsetAll(t, s, "/model/fallback/")...); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := os.ReadFile(config.File(project))
+	values, _ := fileValues(string(raw))
+	if v, written := pointerValue(values, "/model/fallback"); written {
+		t.Errorf("the file still holds %v there", v)
+	}
+	if err := tryApply(t, s, control.Edit{Op: "set", Key: "/preset", Value: "glm"}); err != nil {
+		t.Errorf("a preset without a fallback can no longer be chosen: %v", err)
+	}
+}
+
+// The undo's own check reads the file the undo would write, without a
+// route it removes. The app picked a main model and added a fallback in
+// one change; the local editor saved the file pinned; the main model's
+// address was then moved, or its key variable cleared, in the app. The
+// undo of the first change would put the default model back at that
+// address, or with no key: a conflict. (Read with the save's nulls still
+// in it, the file the undo would write did not load, the check was
+// passed over, and the undo was written.)
+func TestUndoingAfterAPinnedSaveStillConflictsWithWhatChangedSince(t *testing.T) {
+	for _, since := range []control.Edit{
+		{Op: "set", Key: "/model/base_url", Value: "https://api.deepinfra.com/v1/openai"},
+		{Op: "set", Key: "/model/api_key_env", Value: ""},
+	} {
+		t.Run(since.Key, func(t *testing.T) {
+			command := []control.Edit{
+				{Op: "set", Key: "/model/model", Value: "zai-org/GLM-5.2"},
+				{Op: "set", Key: "/model/fallback/base_url", Value: "https://api.deepinfra.com/v1/openai"},
+				{Op: "set", Key: "/model/fallback/model", Value: "zai-org/GLM-5.2"},
+			}
+			project, err := r17Apply(t, r17Case{file: `{}`, edits: command})
+			if err != nil {
+				t.Fatalf("setup: %v", err)
+			}
+			s := &Service{Project: project}
+			desired, _ := os.ReadFile(config.File(project))
+			cfg, err := config.Load(project, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			whole, _ := json.Marshal(cfg)
+			if _, err := s.Save(context.Background(), Request{Config: whole, Mode: "pin"}); err != nil {
+				t.Fatalf("setup: %v", err)
+			}
+			if err := tryApply(t, s, since); err != nil {
+				t.Fatalf("setup: %v", err)
+			}
+			now, err := s.RemoteSnapshot(s.Grant())
+			if err != nil {
+				t.Fatal(err)
+			}
+			inverse, err := ConfigInverse(control.Proposal{Operation: "settings.apply", SchemaVersion: SchemaVersion, Edits: command}, `{}`, string(desired))
+			if err != nil {
+				t.Fatal(err)
+			}
+			inverse.SchemaVersion, inverse.ExpectedVersion = SchemaVersion, now.Snapshot.Version
+			raw, _, _, err := s.PrepareUndo(inverse, `{}`, string(desired), s.Grant())
+			if conflict := new(*config.ErrConflict); !errors.As(err, conflict) {
+				t.Errorf("the undo %v gave %v and would write:\n%s\nwant a conflict", inverse.Edits, err, raw)
+			}
+		})
+	}
+}
+
 // An undo that takes a route's values out of a file written whole since
 // removes the route too. The app added a fallback, the local editor then
 // saved the file pinned (whole, the fallback's empty fields spelled as

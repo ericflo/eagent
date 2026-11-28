@@ -164,6 +164,7 @@ func (s *Service) PrepareUndo(inverse control.Proposal, beforeRaw, desiredRaw st
 	for _, e := range inverse.Edits {
 		setPointer(undoneValues, e.Key, e.Value, e.Op == "unset")
 	}
+	dropSpentRoutes(undoneValues, current, inverse.Edits) // as prepare will write it
 	resolved := func(cfg config.Config, ptr string) [3]string {
 		if r := routeAt(cfg, ptr); r != nil {
 			return [3]string{"route", r.Model, strings.TrimRight(r.BaseURL, "/")}
