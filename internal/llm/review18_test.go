@@ -3,6 +3,7 @@ package llm
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"path/filepath"
@@ -91,5 +92,32 @@ func TestARefusalThatLeavingThePicturesOutDoesNotGetPastIsNotAboutThem(t *testin
 				t.Errorf("the next call went out without a picture: a sent %v, b sent %v", strings.Contains(last, aData), strings.Contains(last, bData))
 			}
 		})
+	}
+}
+
+// The eighteenth review, finding 16. A tool call's text may itself name
+// the markup a model's arguments can leak in: it reaches the tool whole,
+// and nothing in it becomes an argument. Only a value that ends in nothing
+// but whole leaked pairs is a leak. (Any "<arg_key>" in a value cut the
+// value there: a message to the user or to an agent lost its end, with no
+// error, and a pair quoted in it was read as arguments of the call.)
+func TestTextThatNamesTheLeakedArgumentMarkupIsNotCut(t *testing.T) {
+	for _, text := range []string{
+		"Fixed internal/llm/parse.go so <arg_key> in prose is safe; all 42 tests pass.",
+		"42 <arg_key> is where the old code cut",
+		"A leak looks like <arg_key>mode</arg_key><arg_value>interrupt</arg_value> inside a string; the parser handles it.",
+		"Two shapes: <arg_key>a</arg_key><arg_value>1</arg_value> and <arg_key>important</arg_key><arg_value>true</arg_value>",
+		"An unfinished one: <arg_key>mode</arg_key><arg_value>interrupt",
+	} {
+		raw, _ := json.Marshal(map[string]any{"text": text})
+		obj, err := ArgsObject(raw)
+		if err != nil || len(obj) != 1 || obj["text"] != text {
+			t.Errorf("the tool gets %#v, %v; want the text whole and nothing else:\n%s", obj, err, text)
+		}
+	}
+	// A leak is still mended: the value ends in whole pairs and nothing else.
+	obj, err := ArgsObject(json.RawMessage(`{"tasks":"[\"t1\"]\n<arg_key>timeout_seconds</arg_key>\n<arg_value>600</arg_value>\n<arg_key>mode</arg_key><arg_value>queue</arg_value>\n"}`))
+	if err != nil || len(obj) != 3 || obj["timeout_seconds"] != int64(600) || obj["mode"] != "queue" || fmt.Sprint(obj["tasks"]) != "[t1]" {
+		t.Errorf("a leak was not mended: %#v, %v", obj, err)
 	}
 }
