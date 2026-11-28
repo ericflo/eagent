@@ -449,11 +449,13 @@ func (r *Runtime) maybeTurn() {
 // for it. Not in a session that is ending: nothing will be asked of it
 // again (noRestartNow). Nor in one that ends at this quiet moment
 // (endsAtQuiet), whose conversation still fits: maybeEnd, next in this
-// tick, asks its closing word on it, or ends it. One the provider refused
-// as too long (overflowed) no longer fits, and is restarted. Loop
-// goroutine.
+// tick, asks its closing word on it, or ends it. One that cannot be used
+// as it is gets its dossier first there too: the provider refused it as
+// too long (overflowed), it is a session of the earlier design not yet
+// picked up (adopt), or its last restart was left without a dossier
+// (Unfinished). Loop goroutine.
 func (r *Runtime) restartAtQuiet() bool {
-	return r.needsDossier() && (r.turns.overflowed || !r.endsAtQuiet())
+	return r.needsDossier() && (r.turns.overflowed || r.turns.adopt || r.st.Unfinished() || !r.endsAtQuiet())
 }
 
 // ---- a message for eagent is answered -------------------------------------
