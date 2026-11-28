@@ -239,8 +239,11 @@ func (r *Runtime) summaryDue(at time.Time) {
 		return // rescheduled since this timer was set
 	}
 	k.timer, k.due = nil, time.Time{}
-	if r.ending || k.busy || k.worthy <= k.seen || r.st.LastUserSeq == 0 {
-		return // a call in flight re-arms when it ends
+	if r.ending || k.busy || k.final || k.worthy <= k.seen || r.st.LastUserSeq == 0 {
+		// A call in flight re-arms when it ends. The session's last look
+		// at them (final) is one attempt, asked for already: a timer
+		// that comes due while it is out asks for no second.
+		return
 	}
 	if r.phone != nil && !k.attached && time.Now().Before(k.attachBy) {
 		// The mirror is still attaching: a moment more and the summary

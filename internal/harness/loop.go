@@ -1070,7 +1070,9 @@ func (r *Runtime) turn(w wake) {
 		if end == "call limit" {
 			r.afterCallLimit()
 		}
-		if asked && end != "error" && end != "interrupted" && end != "timeout" {
+		if (asked || tc.threaded) && end != "error" && end != "interrupted" && end != "timeout" {
+			// (Set unasked, they are as answered: a look a timer asked
+			// for meanwhile has nothing left to look at.)
 			r.threadAsked(tc.threaded)
 		}
 		if w.final || w.wait > 0 {
