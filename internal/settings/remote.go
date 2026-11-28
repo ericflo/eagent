@@ -466,23 +466,30 @@ func setPointer(m map[string]any, p string, value any, unset bool) {
 	edit(m, parts)
 }
 
-// loaded is the configuration a project file holding values would give,
-// over the layers in force here.
-func (s *Service) loaded(values map[string]any) (config.Config, error) {
+// asFile is values as loading reads a project file.
+func asFile(values map[string]any) map[string]json.RawMessage {
 	file := map[string]json.RawMessage{}
 	b, _ := json.Marshal(values)
 	_ = json.Unmarshal(b, &file)
-	return config.LoadBundleWithFile(s.Project, s.Preset, s.Bundle, file)
+	return file
+}
+
+// loaded is the configuration a project file holding values would give,
+// over the layers in force here.
+func (s *Service) loaded(values map[string]any) (config.Config, error) {
+	return config.LoadBundleWithFile(s.Project, s.Preset, s.Bundle, asFile(values))
 }
 
 // dropSpentRoutes removes each route above key that an unset has left
-// with nothing but nulls, where no layer gives a route there for them to
-// stand over. A file written whole (config.Write, a pinned save) spells a
-// route's empty fields as nulls, which the app is not shown as saved and
-// does not unset: with every value of a fallback or of the summarizer's
-// own model unset, they are all that is left of it, an empty route that
-// does not load. Over a route a preset gives, what is left still says
-// which of its fields the file clears, and stays.
+// with nothing but nulls, where the built-in preset laid under the file
+// gives no route for them to stand over. A file written whole
+// (config.Write, a pinned save) spells a route's empty fields as nulls,
+// which the app is not shown as saved and does not unset: with every
+// value of a fallback or of the summarizer's own model unset, they are
+// all that is left of it, an empty route that does not load. Over a
+// route the preset gives, what is left still says which of its fields
+// the file clears, and stays. A layer over the file (a saved preset, a
+// variable) is not asked: a null in the file clears nothing there.
 func (s *Service) dropSpentRoutes(values map[string]any, key string) {
 	for i := strings.LastIndex(key, "/"); i > 0; i = strings.LastIndex(key, "/") {
 		key = key[:i]
@@ -494,9 +501,12 @@ func (s *Service) dropSpentRoutes(values map[string]any, key string) {
 		if !spent || !isRoute(key) {
 			continue
 		}
-		setPointer(values, key, nil, true)
-		if cfg, _ := s.loaded(values); routeAt(cfg, key) != nil {
-			setPointer(values, key, route, false)
+		below := config.Defaults()
+		if laid, _, _ := config.LaidPreset(s.Project, asFile(values)); laid != "" {
+			config.Presets[laid](&below)
+		}
+		if routeAt(below, key) == nil {
+			setPointer(values, key, nil, true)
 		}
 	}
 }

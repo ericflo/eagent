@@ -88,19 +88,20 @@ func TestATitleSetUnaskedDuringTheClosingWordLeavesNoLookDue(t *testing.T) {
 	}
 }
 
-// eagent is asked about the title and summary three times and says nothing
-// each time; the third silence is taken for "they still fit". The timer
-// for them came due while that third call was out, on news the call had in
-// front of it. Nothing is left to look at, and no look is left marked as
-// due. (One stayed marked: a call of its own followed, with nothing new in
-// it.)
-func TestATimerComingDueDuringTheLastUnansweredAskLeavesNoLookDue(t *testing.T) {
+// r19ThreeSilences is a session in which eagent is asked about the title
+// and summary three times and says nothing each time; the third silence
+// is taken for "they still fit". While that third call is out, during
+// runs and then the timer for the title and summary comes due. It returns
+// once the third silence is on record.
+func r19ThreeSilences(t *testing.T, during func(*Runtime)) (*session, *atomic.Int32) {
+	t.Helper()
 	coreSummariesOn(t, true)
 	summaryRetry = 10 * time.Millisecond // coreSummariesOn puts it back
 	var rt atomic.Pointer[Runtime]
 	var asks atomic.Int32
 	s := startSession(t, "", func(_ string, msgs []map[string]any) reply {
 		if strings.Contains(lastUserText(msgs), coreThreadAsk) && asks.Add(1) == 1+threadAskAgain {
+			during(rt.Load())
 			r18TitleComesDue(&rt)
 		}
 		return hold()
@@ -118,6 +119,15 @@ func TestATimerComingDueDuringTheLastUnansweredAskLeavesNoLookDue(t *testing.T) 
 		}
 		return false
 	})
+	return s, &asks
+}
+
+// The timer came due during the third unanswered ask, on news that call
+// had in front of it. Nothing is left to look at, and no look is left
+// marked as due. (One stayed marked: a call of its own followed, with
+// nothing new in it.)
+func TestATimerComingDueDuringTheLastUnansweredAskLeavesNoLookDue(t *testing.T) {
+	s, asks := r19ThreeSilences(t, func(*Runtime) {})
 	// A look still due is marked, or already under way as a call.
 	var due bool
 	s.rt.sync(func() { due = s.rt.turns.threadDue })
@@ -129,4 +139,16 @@ func TestATimerComingDueDuringTheLastUnansweredAskLeavesNoLookDue(t *testing.T) 
 	if n := asks.Load(); due || n != 1+threadAskAgain {
 		t.Errorf("after the third unanswered ask: a look still marked due %v, %d asks in all; want none marked and %d", due, n, 1+threadAskAgain)
 	}
+}
+
+// The agent reported progress while the third unanswered ask was out, and
+// then the timer came due: news that call did not have. The look the
+// timer asked for is still owed, and is made.
+func TestNewsDuringTheLastUnansweredAskIsStillLookedAt(t *testing.T) {
+	_, asks := r19ThreeSilences(t, func(r *Runtime) {
+		r.sync(func() {
+			r.append(event.New(event.RelayProgress, event.ActorHarness, event.RelayProgressData{Name: "codex", Text: "the second suite is running"}))
+		})
+	})
+	waitFor(t, "a look at the news the third ask did not have", func() bool { return asks.Load() > 1+threadAskAgain })
 }

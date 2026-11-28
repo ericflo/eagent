@@ -138,6 +138,49 @@ func TestARouteWrittenWholeCanBeRemovedInTheApp(t *testing.T) {
 	}
 }
 
+// The same removal with a layer over the file that gives a route in the
+// same place: a saved preset in force that has a fallback, or a variable
+// that gives the summarizer a route. What the file spelled as empty clears
+// nothing in a layer over it, so the route is removed all the same, and
+// the file still loads once that layer is gone. (Judged by the whole
+// configuration, the nulls were kept as if they cleared that layer's
+// route: the summarizer's removal was refused, and the fallback's wrote a
+// file that loads only under that saved preset.)
+func TestARouteWrittenWholeCanBeRemovedUnderALayerThatGivesOne(t *testing.T) {
+	second := config.ModelRoute{Protocol: "openai-chat", BaseURL: "https://api.deepinfra.com/v1/openai", Model: "zai-org/GLM-5.2", APIKeyEnv: "DEEPINFRA_API_KEY"}
+	for _, c := range []struct {
+		name, prefix, variable, value string
+		edit                          func(*config.Config)
+	}{
+		{"the fallback, under a saved preset that has one", "/model/fallback/", "EAGENT_CONFIG", "mine",
+			func(c *config.Config) { r := second; c.Model.Fallback = &r }},
+		{"the summarizer's own model, under a variable for its effort", "/summarizer/model/", "EAGENT_SUMMARIZER_REASONING_EFFORT", "low",
+			func(c *config.Config) {
+				r := second
+				c.Summarizer = config.Summarizer{Mode: config.SummarizerDedicated, Model: &r}
+			}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			project := r19Project(t, "write", c.edit)
+			r16Bundle(t, project, "mine", `{"model":{"fallback":{"protocol":"openai-chat","base_url":"https://api.together.xyz/v1","model":"zai-org/GLM-5.3","api_key_env":"TOGETHER_API_KEY"}}}`)
+			t.Setenv(c.variable, c.value)
+			s := &Service{Project: project}
+			if err := tryApply(t, s, r19UnsetAll(t, s, c.prefix)...); err != nil {
+				t.Fatalf("removing it is refused: %v", err)
+			}
+			raw, _ := os.ReadFile(config.File(project))
+			values, _ := fileValues(string(raw))
+			if v, written := pointerValue(values, strings.TrimSuffix(c.prefix, "/")); written {
+				t.Errorf("the file still holds %v there", v)
+			}
+			os.Unsetenv(c.variable)
+			if _, err := config.Load(project, ""); err != nil {
+				t.Errorf("without %s the file no longer loads: %v", c.variable, err)
+			}
+		})
+	}
+}
+
 // The file gives part of a fallback over the preset's: a reply ceiling, and
 // no effort ("reasoning_effort": null, as the local editor writes a field
 // that was emptied). The app unsets the ceiling. What is left of the route
