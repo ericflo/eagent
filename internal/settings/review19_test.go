@@ -3,6 +3,7 @@ package settings
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"reflect"
 	"strings"
@@ -229,5 +230,56 @@ func TestASummarizerMadeDedicatedOverAnEmptyRouteIsRefused(t *testing.T) {
 	os.Unsetenv("EAGENT_CONFIG")
 	if _, err := config.Load(project, ""); err != nil {
 		t.Errorf("without the saved preset the file no longer loads: %v", err)
+	}
+}
+
+// Finding 8. A preset is chosen in the app; then the main model's protocol
+// is set in the file, or its key variable cleared. Undoing the choice of
+// preset would put the earlier preset's model back under that protocol, or
+// with no key: the settings have changed since in a way the undo would run
+// into, so it is a conflict, as it is when the model or its address was
+// changed meanwhile. (Only those two were compared: the undo went through,
+// and Claude at Anthropic's address was then spoken to in OpenAI's
+// protocol, or with no key.)
+func TestUndoingAPresetChoiceConflictsWithAProtocolOrKeySetSince(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		since control.Edit
+	}{
+		{"the protocol was set", control.Edit{Op: "set", Key: "/model/protocol", Value: "openai-chat"}},
+		{"the key variable was cleared", control.Edit{Op: "set", Key: "/model/api_key_env", Value: ""}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			relay.OfflineCatalogs()
+			clearRouteEnv(t)
+			t.Setenv("EAGENT_FINALECHAT", "")
+			for _, key := range []string{"OPENAI_API_KEY", "TOGETHER_API_KEY", "ANTHROPIC_API_KEY"} {
+				t.Setenv(key, "x")
+			}
+			const before = `{"preset":"anthropic-high"}`
+			project := t.TempDir()
+			writeProjectFile(t, project, before)
+			s := &Service{Project: project}
+			choice := []control.Edit{{Op: "set", Key: "/preset", Value: "glm"}}
+			apply(t, s, choice...)
+			desired, _ := os.ReadFile(config.File(project))
+			apply(t, s, c.since)
+			view, err := s.RemoteSnapshot(s.Grant())
+			if err != nil {
+				t.Fatal(err)
+			}
+			inverse, err := ConfigInverse(control.Proposal{Operation: "settings.apply", SchemaVersion: SchemaVersion, Edits: choice}, before, string(desired))
+			if err != nil {
+				t.Fatal(err)
+			}
+			inverse.SchemaVersion, inverse.ExpectedVersion = SchemaVersion, view.Snapshot.Version
+			raw, _, _, err := s.PrepareUndo(inverse, before, string(desired), s.Grant())
+			var conflict *config.ErrConflict
+			if !errors.As(err, &conflict) {
+				writeProjectFile(t, project, raw)
+				cfg, _ := config.Load(project, "")
+				t.Errorf("got %v; want a conflict. The undo would run %s @ %s (%s, $%s)", err, cfg.Model.Model, cfg.Model.BaseURL, cfg.Model.Protocol, cfg.Model.APIKeyEnv)
+			}
+		})
 	}
 }
