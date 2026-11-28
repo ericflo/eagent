@@ -497,7 +497,7 @@ func Pin(cfg Config, preset string) map[string]json.RawMessage {
 	} else {
 		out["preset"] = nil // a pinned file stands alone; drop any preset the file had
 	}
-	for k, v := range spelled(cfg) {
+	for k, v := range spelled(cfg, false) {
 		for _, ek := range editorKeys {
 			if ek == k && k != "preset" && k != "default_config" {
 				out[k] = v
@@ -539,20 +539,27 @@ func mergeRelay(existing, edit json.RawMessage) json.RawMessage {
 }
 
 // spelled is cfg as a file holds it when the file stands over other layers
-// (a preset, or for a saved preset the project file too) and must load back
-// to cfg: what JSON would leave out as empty is written, so a layer below
-// cannot fill it in. A route's empty field is null, which the loader reads
-// as "clear what is below" (followModel); a missing fallback or summarizer
-// route is null; other empty values are written as they are.
-func spelled(cfg Config) map[string]json.RawMessage {
+// (a preset, or for a saved preset, overFile, the project file too) and
+// must load back to cfg: what JSON would leave out as empty is written, so
+// a layer below cannot fill it in. A route's empty field is null, which the
+// loader reads as "clear what is below" (followModel); a missing fallback
+// or summarizer route is null; other empty values are written as they are.
+//
+// The summarizer's own route is spelled so only over the file. Under the
+// project file nothing gives the summarizer a route (no preset does), so
+// nulls there would clear nothing; and the app, which is not shown a null
+// as saved, would leave them behind as a route that does not load when it
+// removes the route's values.
+func spelled(cfg Config, overFile bool) map[string]json.RawMessage {
 	m := topLevel(cfg)
 	m["model"] = spelledRoute(cfg.Model)
 	summarizer := object(m["summarizer"])
 	if summarizer == nil {
 		summarizer = map[string]json.RawMessage{}
 	}
-	summarizer["model"] = json.RawMessage("null")
-	if cfg.Summarizer.Model != nil {
+	if cfg.Summarizer.Model == nil {
+		summarizer["model"] = json.RawMessage("null")
+	} else if overFile {
 		summarizer["model"] = spelledRoute(*cfg.Summarizer.Model)
 	}
 	m["summarizer"], _ = json.Marshal(summarizer)

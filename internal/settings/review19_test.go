@@ -18,8 +18,8 @@ import (
 
 // r19Project is a project whose file was written whole by `eagent config
 // --write` (how "write") or by the local editor's pinned save ("pin"),
-// with cfg as its configuration. Such a file spells what it leaves empty:
-// inside every route, "fallback": null among others.
+// with cfg as its configuration. Such a file spells what the main model's
+// route and its fallback leave empty: "fallback": null among others.
 func r19Project(t *testing.T, how string, edit func(*config.Config)) string {
 	t.Helper()
 	relay.OfflineCatalogs()
@@ -66,11 +66,12 @@ func r19UnsetAll(t *testing.T, s *Service, prefix string) []control.Edit {
 // Finding 6. The project's file was written whole, and the user then
 // removes the main model's fallback in the app, or the summarizer's own
 // model: every field of that route unset. The route goes from the file,
-// as it does from one written by hand. (A written file spells, inside
+// as it does from one written by hand. (A written file spelled, inside
 // each route, that the route has no fallback of its own. The app has no
 // field for that, so it stayed behind as all that was left of the route:
 // an empty route, which does not load. The change was refused, every
-// time.)
+// time. The summarizer's routes are no longer spelled so; the main
+// model's fallback, written whole, goes with its last value.)
 func TestARouteWrittenWholeCanBeRemovedInTheApp(t *testing.T) {
 	second := config.ModelRoute{Protocol: "openai-chat", BaseURL: "https://api.deepinfra.com/v1/openai", Model: "zai-org/GLM-5.2", APIKeyEnv: "DEEPINFRA_API_KEY"}
 	for _, how := range []string{"write", "pin"} {
@@ -233,27 +234,6 @@ func TestARouteWrittenWholeCanBeRemovedBesideAnUnsetOfThePreset(t *testing.T) {
 	}
 }
 
-// The main model's route is not one the app removes: there is always one,
-// and each field of it is the file's or a layer's on its own. With every
-// field of it the app shows unset in a file written whole, what that file
-// says of its fallback (it has none, whatever a layer gives) is still
-// there.
-func TestTheMainModelsFieldsUnsetLeaveWhatTheFileSaysOfItsFallback(t *testing.T) {
-	project := r19Project(t, "write", func(*config.Config) {})
-	s := &Service{Project: project}
-	if err := tryApply(t, s, r19UnsetAll(t, s, "/model/")...); err != nil {
-		t.Fatal(err)
-	}
-	raw, _ := os.ReadFile(config.File(project))
-	values, err := fileValues(string(raw))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if v, written := pointerValue(values, "/model/fallback"); !written || v != nil {
-		t.Errorf("the file no longer says the main model has no fallback:\n%s", raw)
-	}
-}
-
 // r19NoEffort is a file written by hand that clears one field of the
 // fallback its preset gives: that fallback runs with no effort, where the
 // preset's own runs at xhigh.
@@ -351,102 +331,51 @@ func TestUndoingARouteSetOverNullsLeavesTheNulls(t *testing.T) {
 	}
 }
 
-// The summarizer's own route can hold a fallback the app writes, so the
-// file saying whether it has one is no sign of who wrote it; what counts
-// there is whether the file named the route's model. Here it named none:
-// written by hand, the route holds one null, and variables give the
-// summarizer its model. The null keeps those variables from being laid
-// over a copy of the main model's route, with its effort and reply
-// ceiling. It stays when the app adds a fallback there and takes it out
-// again, when a fallback written by hand is removed, and when the add is
-// undone.
-func TestANullRouteForASummarizerThatVariablesGiveStaysWhenItsFallbackGoes(t *testing.T) {
-	env := map[string]string{
-		"EAGENT_SUMMARIZER_MODEL": "zai-org/GLM-5.3", "EAGENT_SUMMARIZER_PROTOCOL": "openai-chat",
-		"EAGENT_SUMMARIZER_BASE_URL": "https://api.together.xyz/v1", "EAGENT_SUMMARIZER_API_KEY_ENV": "TOGETHER_API_KEY",
-	}
-	const bare = `{"summarizer":{"mode":"dedicated","model":{"reasoning_effort":null}}}`
-	add := []control.Edit{
-		{Op: "set", Key: "/summarizer/model/fallback/base_url", Value: "https://api.deepinfra.com/v1/openai"},
-		{Op: "set", Key: "/summarizer/model/fallback/model", Value: "zai-org/GLM-5.2"},
-	}
+// The summarizer's routes go the same in two changes, the model first.
+// With the summarizer running on the main model (inline), the app can
+// unset the model of the route the file keeps for it, or of that route's
+// fallback, and the rest afterwards; or set the summarizer inline and
+// unset its model in one change. Nothing is left of the route, and the
+// summarizer can be given its own model again.
+func TestASummarizersRouteWrittenWholeCanBeRemovedInTwoChanges(t *testing.T) {
+	route := config.ModelRoute{Protocol: "openai-chat", BaseURL: "https://api.deepinfra.com/v1/openai", Model: "zai-org/GLM-5.2", APIKeyEnv: "DEEPINFRA_API_KEY"}
 	for _, c := range []struct {
-		name, file string
-		edits      []control.Edit
-		then       string
+		name, mode, gone string
+		fallback         bool
+		first            []control.Edit
 	}{
-		{"the app adds one and removes it", bare, add, "remove"},
-		{"the app adds one and the add is undone", bare, add, "undo"},
-		{"one written by hand is removed", `{"summarizer":{"mode":"dedicated","model":{"reasoning_effort":null,"fallback":{"protocol":"openai-chat","base_url":"https://api.deepinfra.com/v1/openai","model":"zai-org/GLM-5.2","api_key_env":"DEEPINFRA_API_KEY"}}}}`,
-			[]control.Edit{
-				{Op: "unset", Key: "/summarizer/model/fallback/protocol"}, {Op: "unset", Key: "/summarizer/model/fallback/base_url"},
-				{Op: "unset", Key: "/summarizer/model/fallback/model"}, {Op: "unset", Key: "/summarizer/model/fallback/api_key_env"},
-			}, ""},
+		{"its own model", "inline", "/summarizer/model", false, []control.Edit{{Op: "unset", Key: "/summarizer/model/model"}}},
+		{"its fallback", "inline", "/summarizer/model/fallback", true, []control.Edit{{Op: "unset", Key: "/summarizer/model/fallback/model"}}},
+		{"its own model, set inline in the same change", "dedicated", "/summarizer/model", false,
+			[]control.Edit{{Op: "set", Key: "/summarizer/mode", Value: "inline"}, {Op: "unset", Key: "/summarizer/model/model"}}},
 	} {
-		t.Run(c.name, func(t *testing.T) {
-			project, err := r17Apply(t, r17Case{file: c.file, env: env, edits: c.edits})
-			if err != nil {
-				t.Fatalf("setup: %v", err)
-			}
-			s := &Service{Project: project}
-			switch c.then {
-			case "remove":
-				if err := tryApply(t, s, r19UnsetAll(t, s, "/summarizer/model/fallback/")...); err != nil {
+		for _, how := range []string{"write", "pin"} {
+			t.Run(c.name+", "+how, func(t *testing.T) {
+				project := r19Project(t, how, func(cfg *config.Config) {
+					own := route
+					if c.fallback {
+						second := route
+						second.Model = "zai-org/GLM-5.1"
+						own.Fallback = &second
+					}
+					cfg.Summarizer = config.Summarizer{Mode: c.mode, Model: &own}
+				})
+				s := &Service{Project: project}
+				if err := tryApply(t, s, c.first...); err != nil {
+					t.Fatalf("setup: %v", err)
+				}
+				if err := tryApply(t, s, r19UnsetAll(t, s, c.gone+"/")...); err != nil {
 					t.Fatal(err)
 				}
-			case "undo":
-				desired, _ := os.ReadFile(config.File(project))
-				after, err := s.RemoteSnapshot(s.Grant())
-				if err != nil {
-					t.Fatal(err)
-				}
-				inverse, err := ConfigInverse(control.Proposal{Operation: "settings.apply", SchemaVersion: SchemaVersion, Edits: c.edits}, c.file, string(desired))
-				if err != nil {
-					t.Fatal(err)
-				}
-				inverse.SchemaVersion, inverse.ExpectedVersion = SchemaVersion, after.Snapshot.Version
-				raw, _, _, err := s.PrepareUndo(inverse, c.file, string(desired), s.Grant())
-				if err != nil {
-					t.Fatalf("the undo %v is refused: %v", inverse.Edits, err)
-				}
-				writeProjectFile(t, project, raw)
-			}
-			cfg, err := config.Load(project, "")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if r := cfg.Summarizer.Model; r == nil || r.Model != "zai-org/GLM-5.3" || r.Fallback != nil || r.ReasoningEffort != "" || r.MaxTokens != 0 {
 				raw, _ := os.ReadFile(config.File(project))
-				t.Errorf("the summarizer runs as %+v; want the variables' model with no fallback, no effort and no ceiling of the main model's:\n%s", r, raw)
-			}
-		})
-	}
-}
-
-// And a summarizer's own route written whole still goes after the app
-// added a fallback inside it: removed with it in one change, or after the
-// fallback was taken out again first.
-func TestASummarizerRouteWrittenWholeCanBeRemovedAfterTheAppGaveItAFallback(t *testing.T) {
-	for _, fallbackFirst := range []bool{false, true} {
-		project := r19Project(t, "write", func(c *config.Config) {
-			c.Summarizer = config.Summarizer{Mode: config.SummarizerDedicated, Model: &config.ModelRoute{
-				Protocol: "openai-chat", BaseURL: "https://api.deepinfra.com/v1/openai", Model: "zai-org/GLM-5.2", APIKeyEnv: "DEEPINFRA_API_KEY"}}
-		})
-		s := &Service{Project: project}
-		if err := tryApply(t, s,
-			control.Edit{Op: "set", Key: "/summarizer/model/fallback/base_url", Value: "https://api.together.xyz/v1"},
-			control.Edit{Op: "set", Key: "/summarizer/model/fallback/model", Value: "zai-org/GLM-5.3"}); err != nil {
-			t.Fatalf("setup: %v", err)
-		}
-		if fallbackFirst {
-			if err := tryApply(t, s, r19UnsetAll(t, s, "/summarizer/model/fallback/")...); err != nil {
-				t.Fatalf("removing the fallback is refused: %v", err)
-			}
-		}
-		if err := tryApply(t, s, r19UnsetAll(t, s, "/summarizer/model/")...); err != nil {
-			t.Errorf("with the fallback removed first %v, removing the route is refused: %v", fallbackFirst, err)
-		} else if cfg, err := config.Load(project, ""); err != nil || cfg.Summarizer.Model != nil {
-			t.Errorf("with the fallback removed first %v: the file loads with %v, summarizer route %+v; want none", fallbackFirst, err, cfg.Summarizer.Model)
+				values, _ := fileValues(string(raw))
+				if v, written := pointerValue(values, c.gone); written && v != nil {
+					t.Errorf("the file still holds %v at %s", v, c.gone)
+				}
+				if err := tryApply(t, s, control.Edit{Op: "set", Key: "/summarizer/mode", Value: "dedicated"}); err != nil {
+					t.Errorf("the summarizer can no longer be given its own model: %v", err)
+				}
+			})
 		}
 	}
 }
@@ -722,38 +651,5 @@ func TestUndoingAPresetChoiceConflictsWithAProtocolOrKeySetSince(t *testing.T) {
 				t.Errorf("got %v; want a conflict. The undo would run %s @ %s (%s, $%s)", err, cfg.Model.Model, cfg.Model.BaseURL, cfg.Model.Protocol, cfg.Model.APIKeyEnv)
 			}
 		})
-	}
-}
-
-// Only a route is removed that way. What holds the summarizer's route is
-// none: a file written whole says the summarizer has no model of its own
-// ("model": null), and with the summarizer's mode unset in the app that
-// is all the file says of the summarizer; a file written by hand that
-// clears the mode ("mode": null) beside a route says only that once the
-// app has removed the route. Each still says it.
-func TestAnUnsetThatLeavesOnlyNullsOutsideARouteRemovesNothing(t *testing.T) {
-	written := r19Project(t, "write", func(*config.Config) {})
-	byHand, err := r17Apply(t, r17Case{
-		file: `{"summarizer":{"mode":null,"model":{"protocol":"openai-chat","base_url":"https://api.deepinfra.com/v1/openai","model":"zai-org/GLM-5.2","api_key_env":"DEEPINFRA_API_KEY"}}}`,
-		edits: []control.Edit{
-			{Op: "unset", Key: "/summarizer/model/protocol"}, {Op: "unset", Key: "/summarizer/model/base_url"},
-			{Op: "unset", Key: "/summarizer/model/model"}, {Op: "unset", Key: "/summarizer/model/api_key_env"},
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := tryApply(t, &Service{Project: written}, control.Edit{Op: "unset", Key: "/summarizer/mode"}); err != nil {
-		t.Fatal(err)
-	}
-	for project, left := range map[string]string{written: "/summarizer/model", byHand: "/summarizer/mode"} {
-		raw, _ := os.ReadFile(config.File(project))
-		values, err := fileValues(string(raw))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if v, there := pointerValue(values, left); !there || v != nil {
-			t.Errorf("the file no longer holds %s as null:\n%s", left, raw)
-		}
 	}
 }

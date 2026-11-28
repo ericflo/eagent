@@ -37,9 +37,10 @@ func reversal(order []control.Edit, beforeRaw, desiredRaw string) ([]control.Edi
 		am, aObj := a.(map[string]any)
 		bm, bObj := b.(map[string]any)
 		// A null route in a part of the file the command took out (a file
-		// written whole spells, inside each route, that it has no fallback;
-		// the command removed that route): no field writes it, and the
-		// route's fields, put back, stand without it.
+		// written whole spells, inside the main model's fallback, that it
+		// has no fallback of its own; the command removed that route): no
+		// field writes it, and the route's fields, put back, stand without
+		// it.
 		if !aObj && !bObj && hadA && a == nil && !hadB && isRoute(ptr) {
 			return
 		}
@@ -164,7 +165,7 @@ func (s *Service) PrepareUndo(inverse control.Proposal, beforeRaw, desiredRaw st
 	for _, e := range inverse.Edits {
 		setPointer(undoneValues, e.Key, e.Value, e.Op == "unset")
 	}
-	dropSpentRoutes(undoneValues, current, inverse.Edits) // as prepare will write it
+	dropSpentFallback(undoneValues) // as prepare will write it
 	resolved := func(cfg config.Config, ptr string) [3]string {
 		if r := routeAt(cfg, ptr); r != nil {
 			return [3]string{"route", r.Model, strings.TrimRight(r.BaseURL, "/")}

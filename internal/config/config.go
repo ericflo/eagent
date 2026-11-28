@@ -722,7 +722,7 @@ func BundleBytes(name, description string, cfg Config) ([]byte, error) {
 	// A saved preset loads over the project file and the preset that file
 	// names, so every value it leaves empty is spelled out (spelled): a
 	// missing fallback or effort would otherwise be the file's or preset's.
-	pretty, err := json.MarshalIndent(spelled(cfg), "", "  ")
+	pretty, err := json.MarshalIndent(spelled(cfg, true), "", "  ")
 	if err != nil {
 		return nil, err
 	}
@@ -1466,7 +1466,7 @@ func Write(project string, cfg Config) (string, error) {
 	defer editor.Close()
 	// The file builds on the preset it names, so what cfg leaves empty is
 	// spelled out to stay empty.
-	raw, err := marshalOrdered(spelled(cfg))
+	raw, err := marshalOrdered(spelled(cfg, false))
 	if err != nil {
 		return path, err
 	}

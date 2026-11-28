@@ -475,56 +475,35 @@ func (s *Service) loaded(values map[string]any) (config.Config, error) {
 	return config.LoadBundleWithFile(s.Project, s.Preset, s.Bundle, file)
 }
 
-// dropSpentRoutes removes from values each route the file itself wrote
-// (was is the file before the edits) and the edits leave with nothing
-// but nulls. A file written whole (config.Write, a pinned save) spells a
-// route's empty fields as nulls. The app is not shown those as saved and
-// does not unset them: with every value of the route unset they are all
-// that is left of it, an empty route that does not load. They go with
-// it, and the route is then the layers' as a whole, as when a file
-// written by hand has its last field there unset.
+// dropSpentFallback removes the main model's fallback from values when a
+// file that wrote it whole is left holding nothing of it but nulls. A
+// file written whole (config.Write, a pinned save) spells the fallback's
+// empty fields as nulls, so that a preset's fallback below cannot fill
+// them in. The app is not shown those as saved and does not unset them:
+// with every value of the fallback unset they are all that is left of it,
+// a route that does not load. They go with it, and the fallback is then
+// the preset's as a whole, as when a file written by hand has its last
+// field there unset.
 //
-// Nulls written by hand to clear part of a route that something else
-// gives must stay, and which nulls are which shows differently in the
-// two places a route can be removed:
+// A null written by hand to clear part of a preset's fallback is the same
+// in the file as one the writers spelled, and must stay. The route
+// written whole says whether it has a fallback of its own; by hand there
+// is nothing to say (a fallback has none), and the app has no field for
+// it. That is the sign.
 //
-//   - The main model's fallback can stand over a preset's, and a null
-//     there may clear part of the preset's route. Written whole, the
-//     route says whether it has a fallback of its own; by hand there is
-//     nothing to say (a fallback has none), and the app has no field for
-//     it. That it names a model is no sign: the app may have picked one
-//     over a null written by hand, or unset the model of a route written
-//     whole and left the rest for a later change.
-//   - Nothing lies under the summarizer's own route or its fallback, so
-//     a null there clears nothing; but a route of nulls alone keeps
-//     EAGENT_SUMMARIZER_* variables from being laid over a copy of the
-//     main model's. The route is the file's own when the file named its
-//     model. Whether it says it has a fallback is no sign there: the app
-//     adds and removes one.
-//
-// The main model's route is never removed: there is always one.
-func dropSpentRoutes(values, was map[string]any, edits []control.Edit) {
-	for _, e := range edits {
-		// Each route above an edited key, the innermost first: a route
-		// whose fallback goes can be left with nothing itself.
-		for key, i := e.Key, strings.LastIndex(e.Key, "/"); i > 0; i = strings.LastIndex(key, "/") {
-			key = key[:i]
-			v, _ := pointerValue(values, key)
-			route, spent := v.(map[string]any)
-			for _, field := range route {
-				spent = spent && field == nil
-			}
-			own := false
-			if key == "/model/fallback" {
-				_, own = pointerValue(was, key+"/fallback")
-			} else if strings.HasPrefix(key, "/summarizer/model") {
-				named, _ := pointerValue(was, key+"/model")
-				own = named != nil
-			}
-			if spent && own {
-				setPointer(values, key, nil, true)
-			}
-		}
+// No other route needs this: the main model's always has the defaults' or
+// a preset's under it, and the writers spell no nulls inside the
+// summarizer's own (config's spelled).
+func dropSpentFallback(values map[string]any) {
+	const key = "/model/fallback"
+	v, _ := pointerValue(values, key)
+	route, spent := v.(map[string]any)
+	_, whole := route["fallback"]
+	for _, field := range route {
+		spent = spent && field == nil
+	}
+	if spent && whole {
+		setPointer(values, key, nil, true)
 	}
 }
 
@@ -994,8 +973,7 @@ func (s *Service) prepare(p control.Proposal, grant control.Grant, undo bool, in
 		}
 		setPointer(values, e.Key, e.Value, e.Op == "unset")
 	}
-	was, _ := fileValues(res.File.Raw) // the file before this change
-	dropSpentRoutes(values, was, p.Edits)
+	dropSpentFallback(values)
 	// Picks are compared with the layers the file builds on, which the
 	// summarizer's route above is seeded from: what the environment makes
 	// of a route is not the file's.
@@ -1009,7 +987,7 @@ func (s *Service) prepare(p control.Proposal, grant control.Grant, undo bool, in
 	// field kept for it, or a field unset from a whole route): that file
 	// loads only while a saved preset or a variable gives the rest, and
 	// without it cannot be read here at all.
-	if picks && needsPreset(values) && !needsPreset(was) {
+	if was, _ := fileValues(res.File.Raw); picks && needsPreset(values) && !needsPreset(was) {
 		err = &pickRefused{"the project file would leave a dedicated summarizer with only part of a model of its own, and would then load only while a saved preset or a variable gives the rest; nothing was changed"}
 		return
 	}
