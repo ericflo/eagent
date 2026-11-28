@@ -1410,7 +1410,11 @@ func (s *Seat) watch() {
 					// of the conversation /clear left): read on from where
 					// it stopped, never from the record's older mark, so
 					// nothing already read is read, reported or matched again.
-					tail.offset, exact, s.followed = back, true, false
+					// That byte says what is news: what follows it is not
+					// judged by the time of the move (moveCut), which
+					// would take what the agent wrote there before the
+					// seat learned it was back for history.
+					tail.offset, s.since, exact, s.followed = back, s.sinceKept, true, false
 				} else if s.followed {
 					// The agent moved here itself. If it says how much the
 					// transcript held when it opened it, exactly that is
