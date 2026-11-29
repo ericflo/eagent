@@ -1,4 +1,4 @@
-.PHONY: build test test-times check install replay test-browser
+.PHONY: build test test-times check install replay test-browser web-fixture
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 
@@ -35,3 +35,9 @@ release: replay
 
 test-browser:
 	node scripts/test-settings-browser.mjs
+
+# The web page over made-up sessions, for working on it: no harness, agent
+# or model runs, and the page's files are served from the working tree.
+WEB_FIXTURE_DIR ?= $(or $(TMPDIR),/tmp)/eagent-web-fixture
+web-fixture:
+	go run ./scripts/web-fixture -dir "$(WEB_FIXTURE_DIR)" -static internal/web/static

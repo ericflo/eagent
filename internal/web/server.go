@@ -9,11 +9,12 @@
 package web
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"mime"
 	"net"
 	"net/http"
@@ -61,6 +62,9 @@ type Server struct {
 	token    string // per-process page token echoed on every mutating request
 	addr     string // the address the server listens on, for Host checks
 	checksMu sync.Mutex
+
+	logs logCache  // the session read last, for the requests a click makes
+	sums listCache // each session's line in the list, while its files are unchanged
 }
 
 type hosted struct {
@@ -107,6 +111,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/sessions", s.guard(s.startSession))
 	s.mux.HandleFunc("GET /api/sessions/{id}", s.getSession)
 	s.mux.HandleFunc("GET /api/sessions/{id}/events", s.getEvents)
+	s.mux.HandleFunc("GET /api/sessions/{id}/events/{seq}", s.getEvent)
 	s.mux.HandleFunc("GET /api/sessions/{id}/stream", s.stream)
 	s.mux.HandleFunc("GET /api/sessions/{id}/attachments/{name}", s.getAttachment)
 	s.mux.HandleFunc("GET /api/sessions/{id}/agents/{name}/screen", s.getScreen)
@@ -224,18 +229,6 @@ func projectionInfo(info store.Info) projection.Metadata {
 	return projection.Metadata{ID: info.ID, Started: info.Started, Modified: info.Modified, Subsessions: info.Subsessions, Size: info.Size}
 }
 
-func (s *Server) summarize(info store.Info) (SessionSummary, *state.State, error) {
-	evs, err := store.Read(info.Path)
-	if err != nil {
-		return SessionSummary{}, nil, err
-	}
-	st := state.Replay(evs)
-	if set, err := prompts.Load(s.Project); err == nil {
-		st.SetPrompts(set)
-	}
-	return s.summarizeState(info, st), st, nil
-}
-
 // summarizeState summarizes an already-folded log.
 func (s *Server) summarizeState(info store.Info, st *state.State) SessionSummary {
 	sum := projection.Summary(projectionInfo(info), st)
@@ -290,23 +283,19 @@ func (s *Server) listSessions(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err)
 		return
 	}
-	out := make([]SessionSummary, 0, len(infos))
-	for i := len(infos) - 1; i >= 0; i-- { // newest first
-		sum, _, err := s.summarize(infos[i])
-		if err != nil {
-			continue
-		}
-		out = append(out, sum)
-	}
-	writeJSON(w, out)
+	writeJSON(w, s.listSummaries(infos))
 }
 
 func (s *Server) detail(info store.Info) (*SessionDetail, error) {
-	_, st, err := s.summarize(info)
+	evs, err := s.readLog(info)
 	if err != nil {
 		return nil, err
 	}
-	return s.detailState(info, st), nil
+	st := state.Replay(evs)
+	if set, err := prompts.Load(s.Project); err == nil {
+		st.SetPrompts(set)
+	}
+	return s.detailState(store.Refresh(info), st), nil
 }
 
 // detailState renders the detail of an already-folded log.
@@ -355,11 +344,14 @@ func (s *Server) getSession(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, d)
 }
 
-// EventView is an event plus its source location.
+// EventView is an event plus its source location. Cut says its data was
+// shortened for the view asked for; the event itself is read whole by its
+// number (getEvent).
 type EventView struct {
 	event.Event
 	File string `json:"file"`
 	Line int    `json:"line"`
+	Cut  bool   `json:"cut,omitempty"`
 }
 
 func (s *Server) getEvents(w http.ResponseWriter, r *http.Request) {
@@ -368,7 +360,13 @@ func (s *Server) getEvents(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, err)
 		return
 	}
-	evs, err := store.Read(info.Path)
+	// The page asks by what it is about to draw (eventsview.go); without
+	// a view this is the plain listing it always was.
+	if name := r.URL.Query().Get("view"); name != "" {
+		s.eventsView(w, r, info, name)
+		return
+	}
+	evs, err := s.readLog(info)
 	if err != nil {
 		writeErr(w, 500, err)
 		return
@@ -415,7 +413,7 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 	// One reducer per stream, advanced with the bytes the tailer reads, so
 	// an idle tab does not re-read and re-fold the whole log for every
 	// status frame.
-	evs, err := store.Read(info.Path)
+	evs, err := s.readLog(info)
 	if err != nil {
 		writeErr(w, 500, err)
 		return
@@ -497,23 +495,27 @@ func (t *tailer) next() []event.Event {
 			f.Close()
 			continue
 		}
-		data, err := readAvailable(f)
-		f.Close()
-		if err != nil || len(data) == 0 {
-			continue
-		}
-		// Only complete lines; the remainder is re-read next time.
-		cut := strings.LastIndexByte(string(data), '\n') + 1
-		if cut == 0 {
-			continue
-		}
-		for _, line := range strings.Split(string(data[:cut]), "\n") {
-			if strings.TrimSpace(line) == "" {
+		r := bufio.NewReaderSize(f, 1<<20)
+		for {
+			// Only complete lines; the remainder is read again next time.
+			raw, err := r.ReadBytes('\n')
+			if err != nil {
+				break
+			}
+			off += int64(len(raw))
+			line := bytes.TrimSpace(raw)
+			if len(line) == 0 {
 				continue
 			}
 			t.lines[name]++
+			// What the reader already has is passed over by its number,
+			// not decoded: a stream opened at the end of a long log would
+			// otherwise parse all of it to send none.
+			if seq, ok := leadingSeq(line); ok && seq <= t.after {
+				continue
+			}
 			var ev event.Event
-			if json.Unmarshal([]byte(line), &ev) != nil {
+			if json.Unmarshal(line, &ev) != nil {
 				continue
 			}
 			ev.Source = event.Source{File: name, Line: t.lines[name]}
@@ -522,27 +524,28 @@ func (t *tailer) next() []event.Event {
 				t.after = ev.Seq
 			}
 		}
-		t.offsets[name] = off + int64(cut)
+		f.Close()
+		t.offsets[name] = off
 	}
 	return out
 }
 
-func readAvailable(f *os.File) ([]byte, error) {
-	var buf []byte
-	chunk := make([]byte, 64<<10)
-	for {
-		n, err := f.Read(chunk)
-		buf = append(buf, chunk[:n]...)
-		if err != nil {
-			if errors.Is(err, io.EOF) {
-				return buf, nil
-			}
-			return buf, err
-		}
-		if len(buf) > 16<<20 {
-			return buf, nil
-		}
+// leadingSeq reads the number of an event from the head of its line as the
+// store writes it ({"seq":N,...), without decoding the rest.
+func leadingSeq(line []byte) (int64, bool) {
+	const head = `{"seq":`
+	if !bytes.HasPrefix(line, []byte(head)) {
+		return 0, false
 	}
+	var n int64
+	i := len(head)
+	for ; i < len(line) && line[i] >= '0' && line[i] <= '9'; i++ {
+		n = n*10 + int64(line[i]-'0')
+	}
+	if i == len(head) || i == len(line) || line[i] != ',' {
+		return 0, false
+	}
+	return n, true
 }
 
 // ---- interaction ------------------------------------------------------------

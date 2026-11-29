@@ -2,32 +2,41 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="eagent-token" content="__EAGENT_TOKEN__">
+<meta name="color-scheme" content="light dark">
 <title>eagent</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='14' fill='%232563eb'/%3E%3Ctext x='16' y='21' font-size='16' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='700'%3Ee%3C/text%3E%3C/svg%3E">
+<link rel="icon" id="favicon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23d1ddbf'/%3E%3Cpath d='M18 16h31l-5 7H25v5h18l-5 7H25v5h24l-5 7H18z' fill='%233f5a2a'/%3E%3C/svg%3E">
+<link rel="preload" href="/fonts/dm-sans.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/fonts.css">
 <link rel="stylesheet" href="/style.css">
+<script>
+// The theme the reader picked, before the first paint; none follows the system.
+try { const t = localStorage.getItem('eagent.theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch (e) {}
+</script>
 </head>
 <body>
-<div id="app">
-  <header class="top">
-    <div class="brand"><span class="logo">e</span><span class="name">eagent</span><span class="project" id="project"></span></div>
-    <div class="live" id="live"></div>
-    <div class="actions">
-      <button id="btn-new" class="primary">New session</button>
-      <a href="#/config" class="btn">Config</a>
+<div id="app" class="app">
+  <aside class="side" id="side" aria-label="Sessions">
+    <div class="side-top">
+      <a class="brand" href="#/" title="Home"><span class="mark" aria-hidden="true"><svg viewBox="0 0 40 40"><path d="M6 4h30l-5 7H13v5h18l-5 7H13v5h23l-5 7H6z"/></svg></span><span class="wordmark">eagent<i>.</i></span></a>
+      <button id="btn-new" class="primary small" title="New session (n)">New session</button>
     </div>
-  </header>
-  <div class="body">
-    <aside class="sidebar">
-      <div class="side-head"><span>Sessions</span><button id="btn-refresh" class="ghost" title="Refresh">↻</button></div>
-      <ul id="sessions" class="sessions"></ul>
-    </aside>
-    <main id="main" class="main"></main>
-  </div>
+    <div class="project" id="project"></div>
+    <label class="side-search"><span class="ic" data-ic="search" aria-hidden="true"></span><input id="q" type="search" placeholder="Search sessions" aria-label="Search sessions" autocomplete="off" spellcheck="false"><kbd>s</kbd></label>
+    <ul id="sessions" class="sessions"></ul>
+    <div class="side-foot">
+      <a href="#/config" class="side-link" id="nav-config" title="Configuration (g)"><span class="ic" data-ic="gear" aria-hidden="true"></span>Configuration</a>
+      <span class="grow"></span>
+      <button id="btn-bell" class="icon-btn" title="Notifications"><span class="ic" data-ic="bell" aria-hidden="true"></span></button>
+      <button id="btn-theme" class="icon-btn" title="Theme"><span class="ic" data-ic="auto" aria-hidden="true"></span></button>
+      <button id="btn-keys" class="icon-btn" title="Keyboard shortcuts (?)"><span class="ic" data-ic="keys" aria-hidden="true"></span></button>
+    </div>
+  </aside>
+  <main id="main" class="main"></main>
 </div>
-<div id="modal" class="modal hidden"></div>
-<div id="toasts"></div>
+<div id="modal" class="modal hidden" role="dialog" aria-modal="true"></div>
+<div id="toasts" aria-live="polite"></div>
 <script src="/app.js"></script>
 <script src="/config.js"></script>
 </body>

@@ -3,6 +3,9 @@
 'use strict';
 const X = window.__eagent;
 const {h, api, toast, showModal, closeModal, k, money, $} = X;
+// ask puts a yes-or-no question: over the page where the page can draw one,
+// in the browser's own box otherwise.
+const ask = (text, opts) => X.confirm ? X.confirm(text, opts) : Promise.resolve(window.confirm(text));
 
 // The model routes the page edits: eagent's own, and the dedicated
 // summarizer's when it has one.
@@ -212,13 +215,22 @@ function draw() {
     if(tab==='Prompts') body.append(promptsCard());
     if(tab==='Advanced') body.append(quickStart(),advancedCard());
   } else {
-  body.append(quickStart());
+  // One page, top to bottom, in sections; on a wide page a list beside it
+  // jumps to each.
   const sc = serversCard();
-  if (sc) body.append(sc);
-  body.append(h('div', {class: 'routes'}, routeCard(ROUTES.model), summarizerCard()));
-  body.append(h('div', {class: 'grid2'}, agentCard(), behaviorCard()));
-  body.append(h('div', {class: 'grid2'}, phoneCard(), promptsCard()));
-  body.append(advancedCard());
+  const sections = [
+    ['Start from', [quickStart()]],
+    sc ? ['Servers', [sc]] : null,
+    ['Models', [h('div', {class: 'routes'}, routeCard(ROUTES.model), summarizerCard())]],
+    ['Agent and behavior', [h('div', {class: 'grid2'}, agentCard(), behaviorCard())]],
+    ['Phone and prompts', [h('div', {class: 'grid2'}, phoneCard(), promptsCard())]],
+    ['Files', [advancedCard()]],
+  ].filter(Boolean).map(([name, nodes]) => ({name, el: h('section', {'aria-label': name}, ...nodes)}));
+  const go = el => el.scrollIntoView({behavior: 'smooth', block: 'start'});
+  const nav = h('nav', {class: 'cfg-nav', 'aria-label': 'Sections'}, h('div', {class: 'eyebrow'}, 'On this page'),
+    ...sections.map(sec => h('a', {role: 'link', tabindex: 0, onclick: () => go(sec.el), onkeydown: ev => { if (ev.key === 'Enter') go(sec.el); }}, sec.name)));
+  const top = [...body.children];
+  body.replaceChildren(h('div', {class: 'cfg-wrap'}, nav, h('div', {class: 'cfg-main'}, ...top, ...sections.map(sec => sec.el))));
   }
   // The bar is a direct child of the scroller with no padding between them,
   // so sticky positioning can bring it right to the bottom edge.
@@ -239,7 +251,7 @@ function header() {
   const envs = Object.entries(E.sources).filter(([, s]) => s.startsWith('env:'));
   if (envs.length) bits.push(h('span', {class: 'warn-text', title: envs.map(([p, s]) => `${label(p)} ← $${s.slice(4)}`).join('\n')}, `${envs.length} value${envs.length > 1 ? 's' : ''} pinned by environment variables`));
   if (f.unknown_keys && f.unknown_keys.length) bits.push(h('span', {title: f.unknown_keys.join(', ')}, `${f.unknown_keys.length} hand-written key${f.unknown_keys.length > 1 ? 's' : ''} kept as is`));
-  return h('div', {class: 'cfg-head'}, h('div', null, h('h2', null, 'Configuration'), h('p', {class: 'sub'}, 'The model eagent runs on, how hard it thinks, which agent a session starts, and how the session behaves. Changes apply to sessions started or resumed after you save.')),
+  return h('div', {class: 'cfg-head'}, X.remote ? null : h('a', {class: 'btn icon-btn back', href: '#/', title: 'All sessions', 'aria-label': 'All sessions', ic: 'back'}), h('div', null, h('h2', null, 'Configuration'), h('p', {class: 'sub'}, 'The model eagent runs on, how hard it thinks, which agent a session starts, and how the session behaves. Changes apply to sessions started or resumed after you save.')),
     h('div', {class: 'where'}, ...bits.flatMap((b, i) => i ? [h('span', {class: 'dot-sep'}, '·'), b] : [b])));
 }
 const shortPath = p => { const i = p.indexOf('.agents/'); return i >= 0 ? p.slice(i) : p; };
@@ -278,7 +290,7 @@ function localBundleActions() {
     }}, 'Set default')),
     h('div', {class: 'row'}, removal, h('button', {onclick: async () => {
       const target = removal.value;
-      if (!target || !confirm(`Delete saved preset "${target}"?`)) return;
+      if (!target || !await ask(`Delete saved preset "${target}"?`, {ok: 'Delete', danger: true})) return;
       try {
         await api(`/api/config/bundles/${encodeURIComponent(target)}`, {method: 'DELETE'});
         toast(`preset ${target} deleted`);
@@ -419,7 +431,7 @@ async function refreshAllServers() {
   } catch (e) { toast(e.message, 'bad'); }
 }
 async function removeServer(s) {
-  if (!X.remote && !confirm(`Remove registered server "${s.label}" (${s.base_url})?`)) return;
+  if (!X.remote && !await ask(`Remove registered server "${s.label}" (${s.base_url})?`, {ok: 'Remove', danger: true})) return;
   try {
     const r = await api(`/api/servers/${encodeURIComponent(s.id)}`, {method: 'DELETE'});
     if (r && r.staged) { toast(`Staged removal of ${s.label}. Tap Save in FinaleChat to confirm.`); return; }
@@ -915,7 +927,7 @@ function promptsCard() {
 async function removeRetiredPrompt(name) {
   // In FinaleChat the removal is staged for review there; a sandboxed frame
   // has no confirm().
-  if (!X.remote && !confirm(`Remove the override of ${name}? eagent has one prompt now (EAGENT.md, with PERSONA.md), and nothing reads this file. Removing it cannot be undone from here.`)) return;
+  if (!X.remote && !await ask(`Remove the override of ${name}? eagent has one prompt now (EAGENT.md, with PERSONA.md), and nothing reads this file. Removing it cannot be undone from here.`, {ok: 'Remove', danger: true})) return;
   try {
     const r = await api(`/api/prompts/${encodeURIComponent(name)}`, {method: 'DELETE'});
     if (r && r.staged) { toast('Ready for review in FinaleChat.'); return; }

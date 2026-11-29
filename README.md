@@ -69,7 +69,9 @@ Batch mode (`-p`) exits `0` when the work is done, `2` when it stopped on a ques
 
 ## Web UI and phone
 
-`eagent` (or `eagent serve`) serves a page on `127.0.0.1:7331`: chat, the agent's screen, token usage and cost, the raw timeline, and a settings editor. It also hosts the project for FinaleChat, so sessions can be started, watched and answered from your phone. Set `FINALECHAT_TOKEN` (or run `finalechat login`) to turn the phone on; `EAGENT_FINALECHAT=off` turns it off.
+`eagent` (or `eagent serve`) serves a page on `127.0.0.1:7331`. Your sessions are down the side, the ones that are working or waiting for you first; the one you open is a conversation, with the agent's reports, eagent's questions as buttons, and the agent's live terminal a click away. Two more tabs show what it cost and when each agent worked (Usage), and every event of the log (Timeline). Typing `/` in the message box lists eagent's own commands; `?` lists the keyboard shortcuts. The page reads a long session in pieces, so one with a hundred thousand events opens in about a second. Light and dark follow the system, or the button at the bottom of the list.
+
+The same page has the settings editor (Configuration). It also hosts the project for FinaleChat, so sessions can be started, watched and answered from your phone. Set `FINALECHAT_TOKEN` (or run `finalechat login`) to turn the phone on; `EAGENT_FINALECHAT=off` turns it off.
 
 Details: [docs/FINALECHAT-INTEGRATIONS.md](docs/FINALECHAT-INTEGRATIONS.md).
 
@@ -108,8 +110,11 @@ One model loop sits between you and the agent. The harness around it is plain co
 ## Development
 
 ```
-make check      # gofmt, go vet, go test -race
-make release    # dist/eagent-{linux,darwin}-{amd64,arm64}
+make check        # gofmt, go vet, go test -race
+make release      # dist/eagent-{linux,darwin}-{amd64,arm64}
+make web-fixture  # the web page over made-up sessions, no agent or model behind it
 ```
+
+`make web-fixture` serves `internal/web/static` from the working tree on `127.0.0.1:7341`, so an edit to the page shows on the next reload. `go run ./scripts/web-fixture -h` lists its flags; `-from` copies recorded sessions in to look at the page over real ones.
 
 Bug reports and pull requests are welcome: see `CONTRIBUTING.md`, and `SECURITY.md` for reporting a vulnerability privately. Earlier design documents are kept in `docs/` and marked historical.
