@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -307,7 +308,10 @@ const ConfigInput = "config"
 // offers (ConfigChoices), as a running session may switch to one. It is
 // asked only where this process's host starts the sessions (hostRuns), the
 // one that can start a session on a configuration picked here. Left alone,
-// the session starts on the host's own, which the default names.
+// the session starts on the host's own, which the default names when
+// picking that name would run the same models: a host on a model its
+// project file names itself runs no configuration on the list, and names
+// none.
 func (s *Service) configStartInput(choices func([]string) control.Shape, params map[string]control.Shape) []control.Input {
 	cfg, hosted := s.hostRuns()
 	names := ConfigChoices(s.Project)
@@ -318,7 +322,9 @@ func (s *Service) configStartInput(choices func([]string) control.Shape, params 
 	in := control.Input{Name: ConfigInput, Label: "Outer model", Suggest: &control.Suggest{List: "configs"},
 		Description: "The configuration eagent itself runs on in this session, apart from the agent's own model. Left alone, the one this eagent starts sessions on."}
 	if name := config.ChoiceName(cfg); slices.Contains(names, name) {
-		in.Default = name
+		if picked, err := config.Chosen(s.Project, name); err == nil && reflect.DeepEqual(picked.Model, cfg.Model) && reflect.DeepEqual(picked.Summarizer, cfg.Summarizer) {
+			in.Default = name
+		}
 	}
 	return []control.Input{in}
 }

@@ -2,6 +2,7 @@ package settings
 
 import (
 	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 
@@ -107,6 +108,40 @@ func TestStartOuterModelNamesNoDefaultTheProjectDoesNotOffer(t *testing.T) {
 	start, _ := outerStart(t, project)
 	if len(start.Inputs) == 0 || start.Inputs[0].Name != ConfigInput || start.Inputs[0].Default != nil {
 		t.Fatalf("configuration input %+v", start.Inputs)
+	}
+}
+
+// A host on a model its project file names itself runs none of the
+// configurations on the list: no default is named, where the built-in
+// defaults' name would have said a model it does not run. Picking that name
+// then is a choice of its own (a default is what a reader leaves out). The
+// same host with no model of its own in the file runs the built-in
+// defaults, and says so.
+func TestStartOuterModelNamesNoDefaultTheHostDoesNotRun(t *testing.T) {
+	clearRouteEnv(t)
+	previous := SetHost(func(p string) (config.Config, error) { return config.LoadBundle(p, "", "") })
+	defer SetHost(previous)
+
+	plain := t.TempDir()
+	start, _ := outerStart(t, plain)
+	if got := start.Inputs[0].Default; got != "glm" {
+		t.Fatalf("a host on the built-in defaults names %v", got)
+	}
+
+	own := t.TempDir()
+	if err := os.MkdirAll(filepath.Dir(config.File(own)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(config.File(own), []byte(`{"model":{"model":"some/other-model"}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	host, err := config.LoadBundle(own, "", "")
+	if err != nil || host.Model.Model != "some/other-model" || config.ChoiceName(host) != "glm" {
+		t.Fatalf("setup: host runs %q, named %q (%v)", host.Model.Model, config.ChoiceName(host), err)
+	}
+	start, _ = outerStart(t, own)
+	if in := start.Inputs[0]; in.Name != ConfigInput || in.Default != nil {
+		t.Fatalf("configuration input %+v", in)
 	}
 }
 
