@@ -15,6 +15,7 @@ import (
 	"io"
 	"mime"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/textproto"
 	"net/url"
@@ -24,6 +25,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 )
 
@@ -45,6 +47,38 @@ func Disabled() bool {
 	default:
 		return false
 	}
+}
+
+// ErrTestOutbound is what a client answers, under `go test`, for a server
+// that is not on this machine.
+var ErrTestOutbound = errors.New("finalechat: a test may only talk to a FinaleChat server on this machine")
+
+// ready reports why the client may not call its server: it has no token,
+// or this is a test binary and the server is not on this machine. A test
+// run in a shell that holds a real account's token (the environment's, or
+// ~/.config/finalechat/config.json) must not act on that account.
+func (c *Client) ready() error {
+	if c.Token == "" {
+		return errors.New("finalechat: no token")
+	}
+	if testing.Testing() && !onThisMachine(c.BaseURL) {
+		return ErrTestOutbound
+	}
+	return nil
+}
+
+// onThisMachine reports whether a server's address is a loopback one.
+func onThisMachine(baseURL string) bool {
+	u, err := url.Parse(baseURL)
+	if err != nil {
+		return false
+	}
+	host := u.Hostname()
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // Client talks to one Finalechat account.
@@ -492,6 +526,9 @@ var retrySleep = func(ctx context.Context, d time.Duration) bool {
 // idempotent) tries up to three times on transport errors, 429 (honouring
 // Retry-After) and 5xx, with a short backoff.
 func (c *Client) send(ctx context.Context, method, path, contentType string, body []byte, out any, wait int, retry bool) error {
+	if err := c.ready(); err != nil {
+		return err // trying again changes nothing
+	}
 	attempts := 1
 	if retry {
 		attempts = 3
@@ -573,8 +610,8 @@ func (c *Client) Download(ctx context.Context, urlOrID string, w io.Writer) (con
 	if !strings.HasPrefix(path, "/") {
 		path = "/api/v1/attachments/" + url.PathEscape(urlOrID)
 	}
-	if c.Token == "" {
-		return "", "", errors.New("finalechat: no token")
+	if err := c.ready(); err != nil {
+		return "", "", err
 	}
 	hc := credentialHTTPClient(c.HTTP)
 	ctx, cancel := context.WithTimeout(ctx, 120*time.Second)
@@ -841,8 +878,8 @@ func (c *Client) do(ctx context.Context, method, path string, query url.Values, 
 // the stream. A stream that goes 45 seconds without any event is dropped,
 // since the server pings every 20.
 func (c *Client) Events(ctx context.Context, fn func(name string, data []byte) error) error {
-	if c.Token == "" {
-		return errors.New("finalechat: no token")
+	if err := c.ready(); err != nil {
+		return err
 	}
 	hc := credentialHTTPClient(c.HTTP)
 	hc.Timeout = 0 // a stream has no overall deadline; the watchdog below has
@@ -953,8 +990,8 @@ func credentialHTTPClient(client *http.Client) *http.Client {
 }
 
 func (c *Client) doRaw(ctx context.Context, method, path string, query url.Values, contentType string, rdr io.Reader, out any, wait int) error {
-	if c.Token == "" {
-		return errors.New("finalechat: no token")
+	if err := c.ready(); err != nil {
+		return err
 	}
 	hc := credentialHTTPClient(c.HTTP)
 	u := strings.TrimRight(c.BaseURL, "/") + path
