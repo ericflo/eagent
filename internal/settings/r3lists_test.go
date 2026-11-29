@@ -9,7 +9,7 @@ import (
 
 // The providers list names the groups every model picker shows; with every
 // agent's model list and a saved preset in the project it still has its
-// place among the eight lists a document carries.
+// place among the lists a document carries.
 func TestProvidersListKeepsItsPlaceBesideSavedPresets(t *testing.T) {
 	clearRouteEnv(t)
 	project := t.TempDir()
@@ -35,8 +35,7 @@ func TestProvidersListKeepsItsPlaceBesideSavedPresets(t *testing.T) {
 		}
 		t.Fatalf("no providers list; lists are %v", names)
 	}
-	// Every agent's models keep theirs; the saved presets' list is the one
-	// left out, and /default_config still offers their names.
+	// Every agent's models keep theirs.
 	for _, agent := range []string{"claude", "codex", "pi", "antigravity"} {
 		if lists[agent+"_models"] == nil {
 			t.Errorf("no %s_models list", agent)

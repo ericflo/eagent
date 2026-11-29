@@ -44,6 +44,9 @@ type SessionRequest struct {
 	// RelayModel and RelayEffort are that agent's model and reasoning
 	// effort ("" for the profile's, else the agent's own configuration).
 	RelayModel, RelayEffort string
+	// Config names the configuration eagent itself runs the session on
+	// (config.Chosen: a preset, or bundle:NAME); "" for the host's own.
+	Config string
 }
 
 // RelayPicks reads the relayed agent's model and effort from a
@@ -136,6 +139,11 @@ func spawnArgs(project string, req SessionRequest) []string {
 // survives this process ending) and runs as a batch session with the phone
 // mirror on; it reports its id through AnnounceEnv.
 func spawnDetachedSession(ctx context.Context, project string, req SessionRequest) (SessionStart, error) {
+	// A configuration is picked only where a host offers it
+	// (settings.ConfigInput); a batch process runs the project's own.
+	if req.Config != "" {
+		return SessionStart{}, fmt.Errorf("no eagent server is running here to start a session on %s", req.Config)
+	}
 	dir := filepath.Join(stateDir(project), "spawned")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return SessionStart{}, err

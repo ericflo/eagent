@@ -98,14 +98,7 @@ func FromConfigFor(project string, c config.Config) Values {
 	if c.Summarizer.Mode == config.SummarizerDedicated {
 		v.Routes[RouteSummarizer] = routeFor(project, c.Summarizer.Route(c.Model))
 	}
-	switch {
-	case c.Name != "":
-		v.Config = "bundle:" + c.Name
-	case c.Preset != "":
-		v.Config = c.Preset
-	default:
-		v.Config = "glm" // the built-in defaults are its model
-	}
+	v.Config = config.ChoiceName(c)
 	return v
 }
 
@@ -388,13 +381,7 @@ func applyValues(project string, before Values, proposal control.Proposal, view 
 		if edit.Op != "set" || !ok {
 			return before, fmt.Errorf("choose a configuration by name")
 		}
-		var cfg config.Config
-		var err error
-		if b, isBundle := strings.CutPrefix(name, "bundle:"); isBundle {
-			cfg, err = config.LoadBundle(project, "", b)
-		} else {
-			cfg, err = config.ChosenPreset(project, name)
-		}
+		cfg, err := config.Chosen(project, name)
 		if err != nil {
 			return before, fmt.Errorf("configuration %s: %w", name, err)
 		}

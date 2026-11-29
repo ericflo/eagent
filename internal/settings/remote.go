@@ -21,10 +21,9 @@ import (
 const SchemaVersion = "eagent.project-settings/v2"
 
 // suggestionLists is how many suggestion lists a project settings document
-// carries: eight, what FinaleChat accepted before its limit was raised to
-// 16. Documents keep to it until FinaleChat with the higher limit is the
-// one in use, though the protocol (control.Descriptor.Validate) takes 16.
-const suggestionLists = 8
+// may carry: 16, what the protocol (control.Descriptor.Validate) and
+// FinaleChat take (FinaleChat since 2026-11-26; it took eight before).
+const suggestionLists = 16
 
 type RemoteView struct {
 	Key        string             `json:"key"`
@@ -342,11 +341,12 @@ func (s *Service) RemoteSnapshot(grant control.Grant) (RemoteView, error) {
 	out.Descriptor.Actions = s.Actions(grant)
 	// A descriptor holds at most suggestionLists lists. Presets, the summarizer's
 	// modes, eagent's own model list and the providers (which name the groups
-	// every model picker shows) always have theirs; each agent's models take
-	// one while there is room, and an input whose list does not fit is left
-	// to typing. eagent's model list keeps to what the agents' lists leave of
-	// its budget. Saved presets' list comes last: /default_config offers
-	// their names without it.
+	// every model picker shows) always have theirs, and so do the
+	// configurations a session may start on, where that is asked; each
+	// agent's models take one while there is room, and an input whose list
+	// does not fit is left to typing. eagent's model list keeps to what the
+	// agents' lists leave of its budget. Saved presets' list comes last:
+	// /default_config offers their names without it.
 	out.Descriptor.Suggestions = map[string][]control.Suggestion{"presets": PresetSuggestions(s.Project), "summarizer_modes": SummarizerModeSuggestions()}
 	relayBytes := 0
 	for ai := range out.Descriptor.Actions {
@@ -357,6 +357,11 @@ func (s *Service) RemoteSnapshot(grant control.Grant) (RemoteView, error) {
 		for i := range a.Inputs {
 			in := &a.Inputs[i]
 			if in.Suggest == nil || in.Suggest.List == "models" {
+				continue
+			}
+			// The configurations a session may start on.
+			if in.Suggest.List == "configs" {
+				out.Descriptor.Suggestions["configs"] = StartConfigSuggestions(s.Project)
 				continue
 			}
 			if agent, ok := strings.CutSuffix(in.Suggest.List, "_models"); ok && out.Descriptor.Suggestions[in.Suggest.List] == nil {

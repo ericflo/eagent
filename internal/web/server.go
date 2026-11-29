@@ -874,24 +874,32 @@ func (s *Server) hostNewCfg(opts harness.Options, cfg config.Config) (string, er
 	return rt.SessionID(), nil
 }
 
+// startFromPhone starts a session requested from the phone in this
+// process: on the configuration picked for it (as a running session
+// switched to it gets it), else on this server's own.
+func (s *Server) startFromPhone(ctx context.Context, project string, req integration.SessionRequest) (integration.SessionStart, error) {
+	if project != s.Project {
+		return integration.SessionStart{}, fmt.Errorf("this eagent serves %s, not %s", s.Project, project)
+	}
+	cfg, err := s.loadConfig("", "")
+	if req.Config != "" {
+		cfg, err = config.Chosen(s.Project, req.Config)
+	}
+	if err != nil {
+		return integration.SessionStart{}, err
+	}
+	id, err := s.hostNewCfg(harness.Options{Project: s.Project, Interactive: true, Verbose: s.Verbose, Prompt: req.Prompt, StartDir: req.Dir, Relay: req.Relay, RelayModel: req.RelayModel, RelayEffort: req.RelayEffort}, cfg)
+	if err != nil {
+		return integration.SessionStart{}, err
+	}
+	return integration.SessionStart{ID: id, Host: "in_process", Interactive: true, Message: "Running in the eagent server; keep talking to it from this thread."}, nil
+}
+
 // RegisterSessionStarter makes sessions requested from the phone run in this
 // process, where they stay interactive and the UI shows them. It returns a
 // function that restores the previous starter.
 func (s *Server) RegisterSessionStarter() func() {
-	return integration.SetSessionStarter(func(ctx context.Context, project string, req integration.SessionRequest) (integration.SessionStart, error) {
-		if project != s.Project {
-			return integration.SessionStart{}, fmt.Errorf("this eagent serves %s, not %s", s.Project, project)
-		}
-		cfg, err := s.loadConfig("", "")
-		if err != nil {
-			return integration.SessionStart{}, err
-		}
-		id, err := s.hostNewCfg(harness.Options{Project: s.Project, Interactive: true, Verbose: s.Verbose, Prompt: req.Prompt, StartDir: req.Dir, Relay: req.Relay, RelayModel: req.RelayModel, RelayEffort: req.RelayEffort}, cfg)
-		if err != nil {
-			return integration.SessionStart{}, err
-		}
-		return integration.SessionStart{ID: id, Host: "in_process", Interactive: true, Message: "Running in the eagent server; keep talking to it from this thread."}, nil
-	}, func(project string) (config.Config, error) {
+	return integration.SetSessionStarter(s.startFromPhone, func(project string) (config.Config, error) {
 		if project != s.Project {
 			return config.Config{}, fmt.Errorf("this eagent serves %s, not %s", s.Project, project)
 		}

@@ -190,9 +190,8 @@ func TestSavePresetViaRemoteApplyAndBundleSuggestions(t *testing.T) {
 		t.Fatal("standalone /save_preset unexpectedly created config.json")
 	}
 	// /default_config unlocks and offers the bundle. Its suggestion list,
-	// which adds what the bundle runs, comes only when the descriptor has
-	// room for a ninth list beside every relay agent's models (it holds
-	// eight at most).
+	// which adds what the bundle runs, comes when the descriptor has room
+	// for it beside every relay agent's models.
 	bundles, listed := v1.Descriptor.Suggestions["bundles"]
 	if listed && (len(bundles) != 1 || bundles[0].Value != "my-baseline") || !listed && len(v1.Descriptor.Suggestions) < 8 {
 		t.Fatalf("bundles suggestions = %+v (%d lists)", bundles, len(v1.Descriptor.Suggestions))

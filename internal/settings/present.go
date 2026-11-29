@@ -286,6 +286,18 @@ func SessionConfigSuggestions(project string, summarizer bool) []control.Suggest
 	return out
 }
 
+// StartConfigSuggestions describe each configuration a session may be
+// started on (ConfigInput), as SessionConfigSuggestions describes them to a
+// running one, without what each would set: a session not yet started has
+// no routes of its own to show.
+func StartConfigSuggestions(project string) []control.Suggestion {
+	out := SessionConfigSuggestions(project, true)
+	for i := range out {
+		out[i].Implies = nil
+	}
+	return out
+}
+
 // BundleSuggestions describe each saved preset in this project with its model
 // lineup (and optional description) for the /default_config picker. They omit
 // Implies so /preset remains the sole governing field on Project defaults.

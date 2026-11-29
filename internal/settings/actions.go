@@ -270,10 +270,9 @@ func (s *Service) relayStartInputs(text func(int) control.Shape, choices func([]
 			continue
 		}
 		who := relay.AgentName(p.Agent)
-		group := who
-		if name != p.Agent {
-			group = who + " (" + name + ")"
-		}
+		// The agent's own model, beside the one eagent itself runs on
+		// (ConfigInput, "Outer model").
+		const group = "Inner model"
 		defaultModel, defaultEffort := relay.ProfileDefaults(p.Agent, p.Model, p.Effort)
 		when := map[string][]any{"relay": {name}}
 		params[modelName] = text(200)
@@ -299,12 +298,38 @@ func (s *Service) relayStartInputs(text func(int) control.Shape, choices func([]
 	return inputs
 }
 
+// ConfigInput names the session.start input for the configuration eagent
+// itself runs the session on.
+const ConfigInput = "config"
+
+// configStartInput is the configuration eagent itself runs a new session
+// on ("Outer model", beside the agent's own "Inner model"): any the project
+// offers (ConfigChoices), as a running session may switch to one. It is
+// asked only where this process's host starts the sessions (hostRuns), the
+// one that can start a session on a configuration picked here. Left alone,
+// the session starts on the host's own, which the default names.
+func (s *Service) configStartInput(choices func([]string) control.Shape, params map[string]control.Shape) []control.Input {
+	cfg, hosted := s.hostRuns()
+	names := ConfigChoices(s.Project)
+	if !hosted || len(names) == 0 {
+		return nil
+	}
+	params[ConfigInput] = choices(names)
+	in := control.Input{Name: ConfigInput, Label: "Outer model", Suggest: &control.Suggest{List: "configs"},
+		Description: "The configuration eagent itself runs on in this session, apart from the agent's own model. Left alone, the one this eagent starts sessions on."}
+	if name := config.ChoiceName(cfg); slices.Contains(names, name) {
+		in.Default = name
+	}
+	return []control.Input{in}
+}
+
 // sessionStartAction declares what a session started from the phone may
-// choose: the first message, where it starts, the agent it runs, and that
-// agent's model and effort. Each choice left out comes from the project's
-// own configuration (or the agent's), which each input's default shows.
+// choose: the first message, where it starts, the configuration eagent
+// runs it on, the agent it runs, and that agent's model and effort. Each
+// choice left out comes from the host's or the project's own configuration
+// (or the agent's), which each input's default shows.
 func (s *Service) sessionStartAction(text func(int) control.Shape, choices func([]string) control.Shape, object func(map[string]control.Shape, ...string) control.Shape) control.Action {
 	params := map[string]control.Shape{"prompt": text(32768), "cwd": text(4096), "relay": choices(s.relayChoices())}
-	inputs := s.relayStartInputs(text, choices, params)
+	inputs := append(s.configStartInput(choices, params), s.relayStartInputs(text, choices, params)...)
 	return control.Action{Operation: "session.start", Label: "Start a new session", Class: "cost", Parameters: object(params, "prompt"), Inputs: inputs}
 }

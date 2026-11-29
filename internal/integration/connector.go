@@ -88,6 +88,8 @@ type sessionStartIntent struct {
 	// RelayModel and RelayEffort are the relayed agent's picks.
 	RelayModel  string `json:"relay_model,omitempty"`
 	RelayEffort string `json:"relay_effort,omitempty"`
+	// Config is the configuration picked for eagent itself.
+	Config string `json:"config,omitempty"`
 }
 
 func connectorPath(project string) string {
@@ -742,7 +744,8 @@ func executeCommand(ctx context.Context, s *settings.Service, grant control.Gran
 				prepareErr = err
 			} else {
 				model, effort := RelayPicks(q.Proposal.Parameters, relayProfile)
-				journal.Session = &sessionStartIntent{Prompt: prompt, Dir: dir, Relay: relayProfile, RelayModel: model, RelayEffort: effort}
+				chosen, _ := q.Proposal.Parameters[settings.ConfigInput].(string)
+				journal.Session = &sessionStartIntent{Prompt: prompt, Dir: dir, Relay: relayProfile, RelayModel: model, RelayEffort: effort, Config: chosen}
 			}
 		case "prompt.set", "prompt.reset", "bundle.save", "bundle.delete":
 			change, err := s.PrepareResource(editor, q.Proposal, grant)
@@ -814,7 +817,7 @@ func executeCommand(ctx context.Context, s *settings.Service, grant control.Gran
 		// Starting a session must not hold the settings writer: the new
 		// session reads the configuration through the same lock.
 		editor.Close()
-		started, err := startSession(ctx, s.Project, SessionRequest{Prompt: journal.Session.Prompt, Dir: journal.Session.Dir, Relay: journal.Session.Relay, RelayModel: journal.Session.RelayModel, RelayEffort: journal.Session.RelayEffort})
+		started, err := startSession(ctx, s.Project, SessionRequest{Prompt: journal.Session.Prompt, Dir: journal.Session.Dir, Relay: journal.Session.Relay, RelayModel: journal.Session.RelayModel, RelayEffort: journal.Session.RelayEffort, Config: journal.Session.Config})
 		if err != nil {
 			if ctx.Err() != nil {
 				return finish("unknown", map[string]any{"message": "Starting the session was interrupted. It was not repeated; check the session list."})

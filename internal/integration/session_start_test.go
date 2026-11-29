@@ -368,7 +368,8 @@ func TestModelSuggestionsAreOffered(t *testing.T) {
 	}
 	// Each agent profile's model and effort apply only with that profile,
 	// defaulting to what the agent's own configuration says. A new session
-	// picks nothing else: eagent's own model comes from the configuration.
+	// picks nothing else here: eagent's own configuration is asked only
+	// where a host starts the sessions (TestStartOffersOuterModel...).
 	if len(start.Inputs) != 8 || start.Inputs[0].Name != "relay_antigravity_model" {
 		t.Fatalf("start inputs = %+v", start.Inputs)
 	}
@@ -377,18 +378,18 @@ func TestModelSuggestionsAreOffered(t *testing.T) {
 		inputs[in.Name] = in
 	}
 	agy := inputs["relay_antigravity_model"]
-	if agy.Group != "Antigravity" || agy.Suggest == nil || agy.Suggest.List != "antigravity_models" || inputs["relay_antigravity_effort"].Group != agy.Group {
+	if agy.Group != "Inner model" || agy.Suggest == nil || agy.Suggest.List != "antigravity_models" || inputs["relay_antigravity_effort"].Group != agy.Group {
 		t.Fatalf("Antigravity model/effort inputs: %+v", inputs)
 	}
 	claudeModel, claudeEffort, codexModel := inputs["relay_claude_model"], inputs["relay_claude_effort"], inputs["relay_codex_model"]
-	if w := claudeModel.When["relay"]; len(w) != 1 || w[0] != "claude" || claudeModel.Default != "fable" || claudeEffort.Default != "medium" || claudeModel.Group != "Claude Code" || claudeModel.Suggest == nil || claudeModel.Suggest.List != "claude_models" {
+	if w := claudeModel.When["relay"]; len(w) != 1 || w[0] != "claude" || claudeModel.Default != "fable" || claudeEffort.Default != "medium" || claudeModel.Group != "Inner model" || claudeModel.Suggest == nil || claudeModel.Suggest.List != "claude_models" {
 		t.Fatalf("claude inputs %+v %+v", claudeModel, claudeEffort)
 	}
 	if codexModel.Default != nil || codexModel.Suggest == nil || len(view.Descriptor.Suggestions["codex_models"]) == 0 || view.Descriptor.Suggestions["claude_models"][0].Value != "fable" {
 		t.Fatalf("codex input %+v, lists %d/%d", codexModel, len(view.Descriptor.Suggestions["codex_models"]), len(view.Descriptor.Suggestions["claude_models"]))
 	}
 	piModel, piEffort := inputs["relay_pi_model"], inputs["relay_pi_effort"]
-	if w := piModel.When["relay"]; len(w) != 1 || w[0] != "pi" || piModel.Group != "Pi" || piModel.Suggest == nil || piModel.Suggest.List != "pi_models" || piEffort.Group != "Pi" {
+	if w := piModel.When["relay"]; len(w) != 1 || w[0] != "pi" || piModel.Group != "Inner model" || piModel.Suggest == nil || piModel.Suggest.List != "pi_models" || piEffort.Group != "Inner model" {
 		t.Fatalf("pi inputs %+v %+v", piModel, piEffort)
 	}
 	if _, ok := view.Descriptor.Suggestions["pi_models"]; !ok {

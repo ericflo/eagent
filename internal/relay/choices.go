@@ -111,7 +111,7 @@ func AgentEfforts(agent string) []string {
 }
 
 // ModelListName names the suggestion list of an agent's models in a
-// settings descriptor ("codex_models"). A descriptor holds at most eight
+// settings descriptor ("codex_models"). A descriptor holds only so many
 // lists, so an agent that runs another's models (a wrapper around pi)
 // shares that agent's list by implementing modelsOf.
 func ModelListName(agent string) string {

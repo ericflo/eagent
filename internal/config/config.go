@@ -1042,6 +1042,30 @@ func ChosenPresetWithFile(project, preset string, file map[string]json.RawMessag
 	return cfg, err
 }
 
+// Chosen is a configuration picked by name from the ones a session offers
+// (a built-in preset, or one saved in the project as bundle:NAME), as a
+// session runs it here: ChosenPreset for a built-in one, the saved one as
+// it loads on its own.
+func Chosen(project, name string) (Config, error) {
+	if b, ok := strings.CutPrefix(name, "bundle:"); ok {
+		return LoadBundle(project, "", b)
+	}
+	return ChosenPreset(project, name)
+}
+
+// ChoiceName names the configuration c came from, as Chosen takes it:
+// its saved preset, else its built-in one, else the built-in defaults'.
+func ChoiceName(c Config) string {
+	switch {
+	case c.Name != "":
+		return "bundle:" + c.Name
+	case c.Preset != "":
+		return c.Preset
+	default:
+		return "glm" // the built-in defaults are its model
+	}
+}
+
 // OfferedEffort moves an effort kept that a route's model does not offer
 // (xhigh from a file written for openai-high, on GLM-5.3) to the nearest
 // one it does, as a live switch to that model makes it (PickRoute, with
