@@ -343,13 +343,22 @@ func TestAgentLinesAndBounds(t *testing.T) {
 	if strings.Contains(all, "testdata/big.csv") || strings.Contains(all, "working]") {
 		t.Errorf("redundant lines in the conversation:\n%s", all)
 	}
+	// What the agent said, mid-turn or as its report, is bounded by the
+	// report's bound alone; the bound for eagent's own notes is not its.
 	for _, m := range msgs {
-		if strings.Contains(m.Text, "<Claude> rrr") && len(m.Text) > 400 {
-			t.Errorf("a remark is not bounded: %d chars", len(m.Text))
+		if strings.Contains(m.Text, "<Claude> rrr") && (len(m.Text) > 1300 || len(m.Text) < 1000) {
+			t.Errorf("something the agent said mid-turn is %d chars under a bound of 1000", len(m.Text))
 		}
 		if strings.Contains(m.Text, "<Claude> RRR") && len(m.Text) > 1300 {
 			t.Errorf("a report is not bounded: %d chars", len(m.Text))
 		}
+	}
+	// By default the bound is far beyond what an agent writes: a long
+	// message mid-turn is in eagent's conversation whole, to its last word.
+	long := strings.Repeat("a finding. ", 3000) + "Which should I do: A or B?"
+	b.add(event.New(event.RelayProgress, event.ActorHarness, event.RelayProgressData{Name: "claude", Text: long}))
+	if all := texts(Replay(b.events).View(nil)); !strings.Contains(all, "<Claude> "+long) {
+		t.Errorf("a %d-character message mid-turn is not whole in the conversation", len(long))
 	}
 }
 

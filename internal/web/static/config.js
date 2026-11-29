@@ -882,7 +882,7 @@ function behaviorCard() {
       numField('quiet_seconds', 'Longest silence', 'seconds you go without a progress line while the agent works; 0 turns the limit off', {min: 0}),
       numField('max_calls_per_turn', 'Calls per turn', 'model calls eagent may make each time it wakes: a look at the screen, a key press, another look', {min: 1}),
       rolloverField(),
-      numField('report_max_chars', 'Report kept', 'characters of the agent\'s turn report eagent itself reads; you always get the whole report', {min: 500, step: 500}),
+      numField('report_max_chars', 'Report kept', 'characters of one report or message from the agent eagent itself reads; you always get the whole report', {min: 500, step: 500}),
       field('Voice', [h('textarea', {rows: 4, disabled: locked, placeholder: 'How eagent should sound. Leave empty for the built-in voice (warm, plain, no catchphrases).', onchange: ev => { E.cfg.persona = ev.target.value; if (!E.cfg.persona) delete E.cfg.persona; rerender(); }}, E.cfg.persona || '')], [srcNode('/persona'), h('span', {class: 'src'}, 'Replaces the persona prompt for new sessions. The full prompts are under Prompts.'), ...problemNodes('/persona')])));
 }
 function phoneCard() {

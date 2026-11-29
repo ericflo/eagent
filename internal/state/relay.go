@@ -542,7 +542,7 @@ func (s *State) relayNotice(ev event.Event, opts ViewOptions) string {
 	case event.RelayProgress:
 		var d event.RelayProgressData
 		_ = ev.Decode(&d)
-		return fmt.Sprintf("[%s] <%s> %s", ts, s.relayWho(d.Name, ev.Seq), clip(strings.TrimSpace(d.Text), opts.RemarkChars))
+		return fmt.Sprintf("[%s] <%s> %s", ts, s.relayWho(d.Name, ev.Seq), clip(strings.TrimSpace(d.Text), opts.ReportChars))
 	case event.RelayTurn:
 		var d event.RelayTurnData
 		_ = ev.Decode(&d)

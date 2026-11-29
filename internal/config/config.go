@@ -107,8 +107,10 @@ type Config struct {
 	// the model in use: half its context window (AutoRollover). A number
 	// fixes it whatever the model.
 	RolloverTokens int `json:"rollover_tokens"`
-	// ReportMaxChars bounds how much of an agent's turn report eagent's own
-	// prompt carries. The user always gets the whole report.
+	// ReportMaxChars bounds how much of one thing an agent said (its turn
+	// report, or something it said mid-turn) eagent's own prompt carries.
+	// The default is far beyond what an agent writes: it stops a runaway.
+	// The user always gets the whole report.
 	ReportMaxChars int `json:"report_max_chars"`
 	// Persona overrides eagent's voice.
 	Persona string `json:"persona,omitempty"`
@@ -435,7 +437,7 @@ func Defaults() Config {
 		MaxCallsPerTurn: 30,
 		TickSeconds:     30,
 		QuietSeconds:    180,
-		ReportMaxChars:  20000,
+		ReportMaxChars:  200000,
 		Finalechat:      Finalechat{Artifacts: true},
 	}
 }

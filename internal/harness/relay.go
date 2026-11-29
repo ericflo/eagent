@@ -1231,7 +1231,7 @@ func (r *Runtime) onRelayEvent(name string, ev relay.Event) {
 		// nothing else of (a reattach reads on from there).
 		r.append(event.New(event.RelayRead, event.ActorHarness, event.RelayReadData{Name: name, Read: ev.Read}))
 	case relay.KindProgress:
-		r.append(event.New(event.RelayProgress, event.ActorHarness, event.RelayProgressData{Name: name, Text: clipRunes(ev.Text, 2000), Read: ev.Read}))
+		r.append(event.New(event.RelayProgress, event.ActorHarness, event.RelayProgressData{Name: name, Text: clipRunes(ev.Text, maxRecordedReport), Read: ev.Read}))
 	case relay.KindTurn:
 		// A turn that answered eagent's own message and ran nothing is an
 		// agent waiting on work of its own; nudging it again only starts
@@ -2298,10 +2298,11 @@ func (r *Runtime) relayToolAt(name string, str func(string) string, num func(str
 	return "unknown relay tool", true
 }
 
-// maxRecordedReport bounds the agent's turn report kept in the record. The
-// whole report is meant to be there (the user gets it, and eagent's own
+// maxRecordedReport bounds what the record keeps of one thing an agent
+// said: its report at a turn's end, or something it said mid-turn. The
+// whole of it is meant to be there (the user gets it, and eagent's own
 // prompt carries report_max_chars of it); this only keeps one event a sane
-// line of the log. A megabyte is far beyond any report an agent writes,
+// line of the log. A megabyte is far beyond anything an agent writes,
 // and stays well under the 16 MiB a line of the log may be when the
 // session is archived, even with JSON's escaping.
 const maxRecordedReport = 1 << 20

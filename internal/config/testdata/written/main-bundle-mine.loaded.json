@@ -11,7 +11,7 @@
   "/model/reasoning_effort": "\"high\"",
   "/name": "\"mine\"",
   "/quiet_seconds": "180",
-  "/report_max_chars": "20000",
+  "/report_max_chars": "200000",
   "/rollover_tokens": "300000",
   "/summarizer/mode": "\"inline\"",
   "/tick_seconds": "30"

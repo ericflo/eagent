@@ -180,7 +180,8 @@ func (p *phone) publishReceipts() {
 }
 
 // observeRelay keeps receipts in step with sends and confirmations, and
-// posts each turn's report. Loop goroutine.
+// posts each turn's report and anything long the agent says before it.
+// Loop goroutine.
 func (p *phone) observeRelay(r *Runtime, ev event.Event) {
 	switch ev.Type {
 	case event.RelaySend, event.RelayDelivered:
@@ -210,6 +211,19 @@ func (p *phone) observeRelay(r *Runtime, ev event.Event) {
 			return
 		}
 		p.setReceipt(r, seq, status)
+	case event.RelayProgress:
+		var d event.RelayProgressData
+		if ev.Decode(&d) != nil {
+			return
+		}
+		// Something long the agent said while it works reaches the user in
+		// its own words too, folded as its report is: what eagent says of
+		// it is the short version. A short remark is left to eagent.
+		body := strings.TrimSpace(d.Text)
+		if utf8.RuneCountInString(body) < phoneRemarkMin {
+			return
+		}
+		p.postAgentWords(r, ev, d.Name, body, false, "message", map[string]any{"mid_turn": true})
 	case event.RelayTurn:
 		var d event.RelayTurnData
 		if ev.Decode(&d) != nil {
@@ -222,52 +236,71 @@ func (p *phone) observeRelay(r *Runtime, ev event.Event) {
 		if body == "" {
 			body = "_(it ended the turn without a message)_"
 		}
-		agent := d.Name
-		if rel := r.st.Relays[d.Name]; rel != nil {
-			agent = rel.Agent
-		}
 		images := d.Images
 		if images == nil {
 			images = []string{}
 		}
-		// One post. A report too long for FinaleChat to take is clipped and
-		// says so: the whole of it is in the record. The cut is at a line's
-		// end when one falls in the bound's second half, else at the bound.
-		if len(body) > phoneReportMax {
-			cut := strings.LastIndexByte(body[:phoneReportMax], '\n')
-			if cut < phoneReportMax/2 {
-				for cut = phoneReportMax; !utf8.RuneStart(body[cut]); cut-- {
-				}
-			}
-			body = strings.TrimRight(body[:cut], "\n") + "\n\n_(clipped; the whole report is in the session's record)_"
-		}
-		req := finalechat.PostRequest{Body: body, Notify: boolPtr(false),
-			Meta: map[string]any{"eagent": "relay", "kind": "relay_report", "relay": d.Name, "agent": agent, "duration_ms": d.DurationMS, "tools": d.Tools, "interrupted": d.Interrupted, "images": images, "seq": ev.Seq, "source_anchor": p.sourceAnchor(ev.Seq)}}
-		if r.relayNotifyDone[d.Name] {
+		important := r.relayNotifyDone[d.Name]
+		if important {
 			delete(r.relayNotifyDone, d.Name)
-			req.Notify, req.Importance = nil, "important"
 			r.publishRelayMeta()
 		}
-		queued := p.enqueue(func(ctx context.Context) {
-			// The key and the status are read here, on the worker: until
-			// the first call has learned what the server supports, a key
-			// made on the loop would be empty, and the post would lose
-			// both its idempotency and its patient retries. An agent's
-			// post without a status clears the thread's line, so it
-			// carries the one the work is in, as a message does.
-			req.ClientKey = p.key("rt", strconv.FormatInt(ev.Seq, 10))
-			act := p.attach()
-			req.Activity = act
-			if msg, thread, err := p.client.Post(ctx, p.ref, req); err == nil {
-				p.rememberIn(msg, thread)
-				p.markSent(act)
-			}
-		})
-		if !queued {
-			p.say("finalechat: %s's report (event %d) was not sent to the phone: too much is waiting to be sent; the whole report is in the session's record", agent, ev.Seq)
-		}
+		p.postAgentWords(r, ev, d.Name, body, important, "report", map[string]any{"duration_ms": d.DurationMS, "tools": d.Tools, "interrupted": d.Interrupted, "images": images})
 	}
 }
+
+// postAgentWords posts what the agent name said (its turn's report, or a
+// long message mid-turn) to the thread as it wrote it. what names it in a
+// note to the terminal; more is the post's own meta. Loop goroutine.
+func (p *phone) postAgentWords(r *Runtime, ev event.Event, name, body string, important bool, what string, more map[string]any) {
+	agent := name
+	if rel := r.st.Relays[name]; rel != nil {
+		agent = rel.Agent
+	}
+	// One post. One too long for FinaleChat to take is clipped and says
+	// so: the whole of it is in the record. The cut is at a line's end
+	// when one falls in the bound's second half, else at the bound.
+	if len(body) > phoneReportMax {
+		cut := strings.LastIndexByte(body[:phoneReportMax], '\n')
+		if cut < phoneReportMax/2 {
+			for cut = phoneReportMax; !utf8.RuneStart(body[cut]); cut-- {
+			}
+		}
+		body = strings.TrimRight(body[:cut], "\n") + "\n\n_(clipped; the whole " + what + " is in the session's record)_"
+	}
+	meta := map[string]any{"eagent": "relay", "kind": "relay_report", "relay": name, "agent": agent, "seq": ev.Seq, "source_anchor": p.sourceAnchor(ev.Seq)}
+	for k, v := range more {
+		meta[k] = v
+	}
+	req := finalechat.PostRequest{Body: body, Notify: boolPtr(false), Meta: meta}
+	if important {
+		req.Notify, req.Importance = nil, "important"
+	}
+	queued := p.enqueue(func(ctx context.Context) {
+		// The key and the status are read here, on the worker: until
+		// the first call has learned what the server supports, a key
+		// made on the loop would be empty, and the post would lose
+		// both its idempotency and its patient retries. An agent's
+		// post without a status clears the thread's line, so it
+		// carries the one the work is in, as a message does.
+		req.ClientKey = p.key("rt", strconv.FormatInt(ev.Seq, 10))
+		act := p.attach()
+		req.Activity = act
+		if msg, thread, err := p.client.Post(ctx, p.ref, req); err == nil {
+			p.rememberIn(msg, thread)
+			p.markSent(act)
+		}
+	})
+	if !queued {
+		p.say("finalechat: %s's %s (event %d) was not sent to the phone: too much is waiting to be sent; the whole %s is in the session's record", agent, what, ev.Seq, what)
+	}
+}
+
+// phoneRemarkMin is how long something an agent says mid-turn must be, in
+// characters, to be posted to the thread in its own words. Under it (a
+// line on what it is about to do) eagent's own account is all the user
+// needs; from it on the text is one they may want to read as written.
+const phoneRemarkMin = 600
 
 // phoneReportMax bounds the post of an agent's report. FinaleChat refuses
 // a message body over 256 KiB and a request over 1 MiB, and JSON can write

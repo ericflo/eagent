@@ -18,15 +18,18 @@ import (
 // is rendered again from the log for every model call, and a different bound
 // would change text the provider has already cached.
 type ViewOptions struct {
-	// RemarkChars bounds something an agent said in the middle of a turn.
+	// RemarkChars bounds a note of eagent's own: what it told the user or
+	// sent the agent without its model, an error, a standing order.
 	RemarkChars int
-	// ReportChars bounds an agent's report at the end of a turn. The user
-	// is always sent the whole report.
+	// ReportChars bounds one thing an agent said: its report at the end of
+	// a turn, or something it said in the middle of one. It is there to
+	// stop a runaway, not to trim. The user is always sent the whole
+	// report.
 	ReportChars int
 }
 
 // DefaultViewOptions are used when nil is passed.
-var DefaultViewOptions = ViewOptions{RemarkChars: 1500, ReportChars: 20000}
+var DefaultViewOptions = ViewOptions{RemarkChars: 1500, ReportChars: 200000}
 
 // QuestionText returns the text of a question by id, with its options,
 // searching every subsession; "" when unknown.
