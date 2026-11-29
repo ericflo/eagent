@@ -18,18 +18,18 @@ import (
 // is rendered again from the log for every model call, and a different bound
 // would change text the provider has already cached.
 type ViewOptions struct {
-	// RemarkChars bounds a note of eagent's own: what it told the user or
-	// sent the agent without its model, an error, a standing order.
-	RemarkChars int
-	// ReportChars bounds one thing an agent said: its report at the end of
-	// a turn, or something it said in the middle of one. It is there to
-	// stop a runaway, not to trim. The user is always sent the whole
-	// report.
+	// ErrorChars bounds the text of an error.
+	ErrorChars int
+	// ReportChars bounds one text in someone's own words: what an agent
+	// said (its report at the end of a turn, or something in the middle of
+	// one), what eagent told the user or sent the agent without its model,
+	// and an autopilot's standing order. It is there to stop a runaway,
+	// not to trim. The user is always sent the whole report.
 	ReportChars int
 }
 
 // DefaultViewOptions are used when nil is passed.
-var DefaultViewOptions = ViewOptions{RemarkChars: 1500, ReportChars: 200000}
+var DefaultViewOptions = ViewOptions{ErrorChars: 1500, ReportChars: 200000}
 
 // QuestionText returns the text of a question by id, with its options,
 // searching every subsession; "" when unknown.
@@ -480,7 +480,7 @@ func (s *State) notice(ev event.Event, opts ViewOptions) string {
 		if !d.Auto {
 			return ""
 		}
-		return fmt.Sprintf("[%s eagent told the user this itself, without asking you:]\n%s", s.clock(ev.Time), clip(d.Text, opts.RemarkChars))
+		return fmt.Sprintf("[%s eagent told the user this itself, without asking you:]\n%s", s.clock(ev.Time), clip(d.Text, opts.ReportChars))
 	case event.UserMessage:
 		var d event.UserMessageData
 		_ = ev.Decode(&d)
@@ -503,7 +503,7 @@ func (s *State) notice(ev event.Event, opts ViewOptions) string {
 	case event.Error:
 		var d event.ErrorData
 		_ = ev.Decode(&d)
-		return fmt.Sprintf("[%s Error (%s): %s]", s.clock(ev.Time), d.Where, clip(d.Text, opts.RemarkChars))
+		return fmt.Sprintf("[%s Error (%s): %s]", s.clock(ev.Time), d.Where, clip(d.Text, opts.ErrorChars))
 	case event.Route:
 		var d event.RouteData
 		_ = ev.Decode(&d)

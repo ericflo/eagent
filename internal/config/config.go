@@ -107,10 +107,12 @@ type Config struct {
 	// the model in use: half its context window (AutoRollover). A number
 	// fixes it whatever the model.
 	RolloverTokens int `json:"rollover_tokens"`
-	// ReportMaxChars bounds how much of one thing an agent said (its turn
-	// report, or something it said mid-turn) eagent's own prompt carries.
-	// The default is far beyond what an agent writes: it stops a runaway.
-	// The user always gets the whole report.
+	// ReportMaxChars bounds how much of one text in someone's own words
+	// eagent's own prompt carries: what an agent said (its turn report, or
+	// something mid-turn), what eagent told the user or sent the agent
+	// itself, and an autopilot's standing order. The default is far beyond
+	// what any of them runs to: it stops a runaway. The user always gets
+	// the whole report.
 	ReportMaxChars int `json:"report_max_chars"`
 	// Persona overrides eagent's voice.
 	Persona string `json:"persona,omitempty"`

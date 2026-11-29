@@ -500,7 +500,7 @@ func (s *State) relayNotice(ev event.Event, opts ViewOptions) string {
 		if d.From == "user" {
 			return fmt.Sprintf("[%s Passed to %s as written%s]", ts, who, how)
 		}
-		return fmt.Sprintf("[%s eagent sent %s this itself%s]\n%s", ts, who, how, clip(d.Text, opts.RemarkChars))
+		return fmt.Sprintf("[%s eagent sent %s this itself%s]\n%s", ts, who, how, clip(d.Text, opts.ReportChars))
 	case event.RelayMoved:
 		var d event.RelayMovedData
 		_ = ev.Decode(&d)
@@ -596,7 +596,7 @@ func (s *State) relayNotice(ev event.Event, opts ViewOptions) string {
 		if !d.Decide {
 			decide = " Its questions still go to the user."
 		}
-		return fmt.Sprintf("[%s Autopilot is on for %s, %s.%s The standing order:]\n%s", ts, who, until, decide, clip(d.Instruction, opts.RemarkChars))
+		return fmt.Sprintf("[%s Autopilot is on for %s, %s.%s The standing order:]\n%s", ts, who, until, decide, clip(d.Instruction, opts.ReportChars))
 	}
 	return ""
 }

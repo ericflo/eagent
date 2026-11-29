@@ -300,6 +300,52 @@ func TestDismissClosesQuestionAndStandsUntilSomethingMoves(t *testing.T) {
 	}
 }
 
+// What eagent told the user or sent the agent itself, and an autopilot's
+// standing order, are someone's own words as an agent's report is: held to
+// the report's bound, which by default is far beyond what any runs to. An
+// error's text alone keeps the short bound.
+func TestOwnWordsAreBoundedAsAReportIsAndAnErrorIsCutShort(t *testing.T) {
+	const told, sent, order, failed = "told-the-user ", "sent-the-agent ", "standing-order ", "error-text "
+	b := newBuilder()
+	b.startClaude()
+	b.add(event.New(event.Message, event.ActorHarness, event.MessageData{Text: strings.Repeat(told, 400), Auto: true}))
+	b.add(event.New(event.RelaySend, event.ActorHarness, event.RelaySendData{Name: "claude", ID: "r1", From: "eagent", Mode: "queue", Text: strings.Repeat(sent, 400), Auto: true}))
+	b.add(event.New(event.RelayAutopilot, event.ActorHarness, event.RelayAutopilotData{Name: "claude", Instruction: strings.Repeat(order, 400)}))
+	b.add(event.New(event.Error, event.ActorHarness, event.ErrorData{Where: "model", Text: strings.Repeat(failed, 400)}))
+	st := Replay(b.events)
+	// The line that carries text, and how much of the text it carries.
+	carried := func(opts *ViewOptions, text string) int {
+		t.Helper()
+		for _, m := range st.View(opts) {
+			if n := strings.Count(m.Text, text); n > 0 {
+				return n * len(text)
+			}
+		}
+		t.Fatalf("no line carries %q", text)
+		return 0
+	}
+	// By default each of the three is whole, and the error is cut.
+	for _, text := range []string{told, sent, order} {
+		if got := carried(nil, text); got != 400*len(text) {
+			t.Errorf("%q: %d of %d characters by default", text, got, 400*len(text))
+		}
+	}
+	if got := carried(nil, failed); got > 1500 {
+		t.Errorf("an error's text runs to %d characters by default", got)
+	}
+	// Each bound holds its own: the three follow the report's, the error
+	// the error's, whichever is the larger.
+	small := &ViewOptions{ErrorChars: 3000, ReportChars: 1000}
+	for _, text := range []string{told, sent, order} {
+		if got := carried(small, text); got > 1000 || got < 900 {
+			t.Errorf("%q: %d characters under a report bound of 1000", text, got)
+		}
+	}
+	if got := carried(small, failed); got > 3000 || got < 2900 {
+		t.Errorf("an error's text: %d characters under an error bound of 3000", got)
+	}
+}
+
 func TestAwayAndBackAreSaidOnceEach(t *testing.T) {
 	b := newBuilder()
 	b.add(event.New(event.PhoneThread, event.ActorHarness, event.PhoneThreadData{ThreadID: "t", RemoteMode: false}))
@@ -324,7 +370,7 @@ func TestAgentLinesAndBounds(t *testing.T) {
 	b.add(event.New(event.RelayTurn, event.ActorHarness, event.RelayTurnData{Name: "claude", Text: strings.Repeat("R", 20_000), DurationMS: 400_000, Tools: 23, Images: []string{"/p/shot.png"}}))
 	b.add(event.New(event.RelayDelivered, event.ActorHarness, event.RelayDeliveredData{Name: "claude", ID: "r2", OK: false, Detail: "not seen in its transcript after 60s"}))
 	st := Replay(b.events)
-	msgs := st.View(&ViewOptions{RemarkChars: 200, ReportChars: 1000})
+	msgs := st.View(&ViewOptions{ErrorChars: 200, ReportChars: 1000})
 	all := texts(msgs)
 	for _, want := range []string{
 		"Started Claude Code in /p.]",
@@ -344,7 +390,7 @@ func TestAgentLinesAndBounds(t *testing.T) {
 		t.Errorf("redundant lines in the conversation:\n%s", all)
 	}
 	// What the agent said, mid-turn or as its report, is bounded by the
-	// report's bound alone; the bound for eagent's own notes is not its.
+	// report's bound alone; the bound for an error's text is not its.
 	for _, m := range msgs {
 		if strings.Contains(m.Text, "<Claude> rrr") && (len(m.Text) > 1300 || len(m.Text) < 1000) {
 			t.Errorf("something the agent said mid-turn is %d chars under a bound of 1000", len(m.Text))

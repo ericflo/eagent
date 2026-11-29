@@ -158,7 +158,7 @@ Starting an agent, starting it again and handing over to another one can take a 
 | `tick_seconds` | 30 | How often to check for something new while the agent works. |
 | `quiet_seconds` | 180 | Longest silence while the agent works. 0 turns the limit off. |
 | `max_calls_per_turn` | 30 | Calls on one wake. |
-| `report_max_chars` | 200000 | How much of one thing an agent said (its turn report, or something it said mid-turn) eagent's own prompt carries: a stop for a runaway, far beyond what an agent writes. The user gets the whole report (on the phone, one too long for a single FinaleChat message is clipped at a line's end, with a note that the whole of it is in the record), and the record keeps it (up to 1 MB a report). |
+| `report_max_chars` | 200000 | How much of one text in someone's own words eagent's own prompt carries: what an agent said (its turn report, or something it said mid-turn), what eagent told the user or sent the agent itself, and an autopilot's standing order. It is a stop for a runaway, far beyond what any of them runs to (an error's text is the one thing cut short, at 1,500 characters). The user gets the whole report (on the phone, one too long for a single FinaleChat message is clipped at a line's end, with a note that the whole of it is in the record), and the record keeps it (up to 1 MB a report). |
 | `relay` | | `default` profile and custom `profiles`. |
 | `finalechat` | on when a token is found | The phone mirror and session archives. |
 | `persona` | | Replaces the voice in `PERSONA.md`. |
