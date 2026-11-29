@@ -222,8 +222,8 @@ function draw() {
     ['Start from', [quickStart()]],
     sc ? ['Servers', [sc]] : null,
     ['Models', [h('div', {class: 'routes'}, routeCard(ROUTES.model), summarizerCard())]],
-    ['Agent and behavior', [h('div', {class: 'grid2'}, agentCard(), behaviorCard())]],
-    ['Phone and prompts', [h('div', {class: 'grid2'}, phoneCard(), promptsCard())]],
+    ['Behavior', [h('div', {class: 'grid2'}, h('div', {class: 'stack'}, agentCard(), phoneCard()), behaviorCard())]],
+    ['Prompts', [promptsCard()]],
     ['Files', [advancedCard()]],
   ].filter(Boolean).map(([name, nodes]) => ({name, el: h('section', {'aria-label': name}, ...nodes)}));
   const go = el => el.scrollIntoView({behavior: 'smooth', block: 'start'});
@@ -702,8 +702,8 @@ function fallbackLine(card, a, slot) {
   if (!fb) {
     const alt = suggestFallback(a);
     return h('div', {class: 'fb'}, h('span', {class: 'sub'}, 'Fallback: none. If this route fails, the call fails.'),
-      alt ? h('button', {class: 'ghost small', disabled: locked, onclick: () => { a.fallback = alt; rerender(); }}, `add ${providerLabel(alt.base_url)} fallback`) : null,
-      h('button', {class: 'ghost small', disabled: locked, onclick: () => openPicker(card, a, key, true)}, 'choose…'));
+      alt ? h('button', {class: 'small', disabled: locked, onclick: () => { a.fallback = alt; rerender(); }}, `Add ${providerLabel(alt.base_url)} fallback`) : null,
+      h('button', {class: 'small', disabled: locked, onclick: () => openPicker(card, a, key, true)}, 'Choose…'));
   }
   const fm = lookup(fb);
   const inert = trimSlash(fb.base_url) === trimSlash(a.base_url) && fb.model === a.model;
@@ -851,7 +851,7 @@ function rolloverField() {
   const ptr = '/rollover_tokens';
   const m = E.cfg.model || {};
   const auto = autoRollover(m.context_tokens, m.max_tokens);
-  const input = h('input', {type: 'number', min: 20000, step: 10000, value: E.cfg.rollover_tokens || '', placeholder: `${auto.toLocaleString('en-US')} (half the model's window)`,
+  const input = h('input', {type: 'number', min: 20000, step: 10000, value: E.cfg.rollover_tokens || '', placeholder: `${auto.toLocaleString('en-US')} · automatic`, title: "Blank follows the model: half its context window.",
     'aria-label': 'Context rollover', disabled: lockedField(ptr),
     onchange: ev => { const v = parseInt(ev.target.value, 10); E.cfg.rollover_tokens = isNaN(v) ? 0 : v; rerender(); }});
   return field('Context rollover', [input], [srcNode(ptr), h('span', {class: 'src'}, 'at this prompt size eagent writes a dossier and continues from it in a fresh conversation; blank follows the model'), ...problemNodes(ptr)]);
@@ -963,11 +963,14 @@ function saveBar() {
   const pin = h('label', {class: 'check sub', title: 'Write every value instead of only the differences from the base preset, so the file stands alone even if the preset changes in a future release.'}, h('input', {type: 'checkbox', disabled: X.readOnly?.(), checked: E.mode === 'pin', onchange: ev => { E.mode = ev.target.checked ? 'pin' : 'overlay'; rerender(); }}), 'write every value');
   const baseSel = h('select', {class: 'mini', disabled: lockedField('/preset'), title: 'The preset the saved file builds on; only differences from it are written.', onchange: ev => { E.base = ev.target.value; rerender(); }}, h('option', {value: '', selected: !E.base}, 'no base preset'), ...E.c.presets.map(p => h('option', {value: p.name, selected: E.base === p.name}, `base: ${p.name}`)));
   const actions = h('div', {class: 'acts'},
-    dirty ? h('button', {onclick: () => { E.cfg = clone(E.loaded); E.base = E.loadedBase; E.problems = []; rerender(); }}, 'Discard') : null,
+    dirty ? h('button', {class: 'discard', onclick: () => { E.cfg = clone(E.loaded); E.base = E.loadedBase; E.problems = []; rerender(); }}, 'Discard') : null,
     h('button', {disabled: !canAction('bundle.save'), onclick: saveBundleDialog, title: 'Save this setup as a named configuration so it can be picked per session or shared'}, 'Save as bundle…'),
     dirty || X.remote ? null : h('button', {onclick: () => X.newSessionDialog({project: true})}, 'New session with this'),
     h('button', {class: 'primary', disabled: X.readOnly?.() || !dirty && E.mode !== 'pin' && E.c.resolution.file.exists, onclick: () => save()}, X.remote ? 'Review project changes' : E.c.resolution.file.exists ? 'Save to project' : 'Save to project file'));
-  bar.append(summary, h('div', {class: 'opts'}, baseSel, pin), actions);
+  // On a phone the bar is one line, and the rest of it opens from this.
+  const more = h('button', {class: 'more', type: 'button', title: 'More', 'aria-label': 'More save options', 'aria-expanded': String(!!E.barOpen), onclick: () => { E.barOpen = bar.classList.toggle('open'); more.setAttribute('aria-expanded', String(E.barOpen)); }}, '⋯');
+  if (E.barOpen) bar.classList.add('open');
+  bar.append(summary, more, h('div', {class: 'opts'}, baseSel, pin), actions);
   return bar;
 }
 async function save() {

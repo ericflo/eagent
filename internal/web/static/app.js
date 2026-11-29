@@ -469,19 +469,21 @@ function sessionTools(d) {
     if (alive) { if (await confirm('Stop this session and its agent? It can be resumed later.', {ok: 'Stop'})) { try { await api(`/api/sessions/${sid}/stop`, {method: 'POST', body: '{}'}); } catch (e) { toast(e.message, 'bad'); } } return; }
     try { await api(`/api/sessions/${sid}/resume`, {method: 'POST', body: '{}'}); toast('resuming'); } catch (e) { toast(e.message, 'bad'); }
   }}, d.alive ? 'Stop' : 'Resume');
-  return h('div', {class: 'tools', id: 'session-tools'}, h('span', {id: 'session-badges', style: 'display:contents'}, ...toolBadges(d)), act);
+  return h('div', {class: 'tools', id: 'session-tools'}, h('span', {id: 'session-badges'}, ...toolBadges(d)), act);
 }
 // toolBadges are the toolbar's badges for a session's detail.
 function toolBadges(d) {
   const cost = d.priced && d.cost_usd > 0 ? h('span', {class: 'badge', title: 'estimated at list prices'}, money(d.cost_usd)) : null;
   const model = eagentModel(d);
+  // In order of what matters: a badge the row has no room for is left out
+  // whole, the last first.
   return [
-    d.legacy ? h('span', {class: 'badge', title: 'Written before eagent was one loop: its tasks, processes and schedules are shown as history only.'}, 'older session') : null,
     model ? h('span', {class: 'badge model', title: `eagent runs on ${model}`}, shortModel(model)) : null,
     d.duration_s > 0 ? h('span', {class: 'badge', title: 'duration'}, dur(d.duration_s * 1000)) : null,
     cost,
     d.phone ? h('span', {class: 'badge phone', title: `Finalechat thread ${d.phone.external_id}` + (d.phone.remote_mode ? ' · remote mode' : '')}, 'phone') : null,
     d.subsessions > 1 ? h('span', {class: 'badge', title: 'conversations this session has had: a fresh one starts from a briefing when the last grows long'}, `${d.subsessions} conversations`) : null,
+    d.legacy ? h('span', {class: 'badge', title: 'Written before eagent was one loop: its tasks, processes and schedules are shown as history only.'}, 'older session') : null,
     h('span', {class: 'badge mono', title: 'session id'}, S.sid),
   ].filter(Boolean);
 }
@@ -508,7 +510,7 @@ function renderAgents() {
     const what = [a.model ? shortModel(a.model) : '', a.effort].filter(Boolean).join(' ');
     // A running agent's whole chip opens its terminal; the button in it is what the keyboard reaches.
     const chip = h('span', {class: 'agent ' + a.state + (running ? ' opens' : ''), title: `${a.who}${what ? ' · ' + what : ''} · ${a.state}${a.detail ? ': ' + a.detail : ''} · ${a.dir}` + (a.autopilot ? ' · autopilot on' : '')},
-      h('span', {class: 'st ' + a.state}), h('b', null, a.who), what ? h('span', {class: 'sub'}, what) : null, h('span', {class: 'sub'}, '· ' + a.state + (a.autopilot ? ' · autopilot' : '')),
+      h('span', {class: 'st ' + a.state}), h('b', null, a.who), what ? h('span', {class: 'sub what'}, what) : null, h('span', {class: 'sub'}, '· ' + a.state + (a.autopilot ? ' · autopilot' : '')),
       running ? h('button', {type: 'button', title: 'What its terminal shows right now'}, 'Screen') : null);
     if (running) chip.addEventListener('click', () => showScreen(a.name));
     return chip;
@@ -596,7 +598,7 @@ function renderLive() {
 // ---- chat ---------------------------------------------------------------------
 function renderChat(pane) {
   pane.classList.add('chat'); pane.style.padding = '0';
-  const col = h('div', {class: 'col'});
+  const col = h('div', {class: 'col' + (activityShown() ? ' activity' : '')});
   // A long report is folded, except the latest: that one is what was asked for.
   S.unfold = 0;
   for (const ev of S.events) if (ev.type === 'relay.turn') S.unfold = ev.seq;
@@ -627,7 +629,10 @@ function renderChat(pane) {
   // which is past the click on another session, until that one has loaded:
   // what is typed and sent in it is this session's, whatever S.sid says.
   const sid = S.sid;
+  // "Latest" has a line of its own above the message box: nothing floats over the conversation.
+  const jump = h('button', {class: 'jump hidden', id: 'jump', type: 'button', ic: 'arrowdown', onclick: () => { const sc = $('.chat .scroll'); sc.scrollTop = sc.scrollHeight; }}, 'Latest');
   const composer = h('div', {class: 'composer'}, h('div', {class: 'col'},
+    jump,
     h('div', {class: 'pending', id: 'pending'}),
     h('form', {onsubmit: e => { e.preventDefault(); send(); }},
       h('textarea', {id: 'input', 'data-sid': sid, placeholder: 'Message the agent…', 'aria-label': 'Message the agent', rows: 1,
@@ -637,8 +642,7 @@ function renderChat(pane) {
     h('div', {class: 'hint'},
       h('span', {id: 'hint'}),
       h('label', {class: 'toggle', title: 'Also show what eagent and the agent did between messages'}, h('input', {type: 'checkbox', checked: activityShown(), onchange: e => setActivity(e.target.checked)}), 'show activity'))));
-  const jump = h('button', {class: 'jump hidden', id: 'jump', type: 'button', ic: 'arrowdown', onclick: () => { const sc = $('.chat .scroll'); sc.scrollTop = sc.scrollHeight; }}, 'Latest');
-  pane.replaceChildren(scroll, jump, composer);
+  pane.replaceChildren(scroll, composer);
   // What the session's box held when it was last on the page (S.drafts:
   // typed and not sent, or sent and refused) is in the new one.
   const draft = S.drafts[sid];
@@ -693,13 +697,14 @@ function updateComposer() {
   const d = S.detail; const pend = $('#pending'); const hint = $('#hint'); if (!pend || !d) return;
   pend.replaceChildren();
   if (d.question) pend.append(h('span', {title: d.question.Text || '', onclick: () => { const cards = document.querySelectorAll('#pane .qcard:not(.closed)'); if (cards.length) cards[cards.length - 1].scrollIntoView({behavior: 'smooth', block: 'center'}); }}, 'Needs your answer'), ...(d.question.Options || []).map(o => h('button', {disabled: !!ARCHIVE, onclick: () => answer(o)}, o)), ...(d.alive && !ARCHIVE ? [h('button', {class: 'ghost', title: 'Close the question without answering. Nothing is sent to the agent.', onclick: dismissQuestion}, 'Dismiss')] : []));
-  hint.textContent = d.alive ? (d.question ? 'Pick an option or type your answer. Dismiss closes the question and sends nothing.' : 'Goes to the agent word for word. Start with @e to talk to eagent, or / for its own commands, like /interrupt and /model.') : 'The session is not running; sending a message resumes it here.';
+  if (d.question && d.alive && !ARCHIVE) hint.replaceChildren('Pick an option or type your answer, or ', h('button', {class: 'link', type: 'button', title: 'Close the question without answering. Nothing is sent to the agent.', onclick: dismissQuestion}, 'dismiss it'), ' and send nothing.');
+  else hint.textContent = d.alive ? 'Goes to the agent word for word. Start with @e to talk to eagent, or / for its own commands, like /interrupt and /model.' : 'The session is not running; sending a message resumes it here.';
   const ta = $('#input');
   if (ta) ta.placeholder = d.question ? 'Type your answer…' : d.alive ? 'Message the agent…' : 'Message to pick this session back up…';
   watchQuestion();
 }
 // While the open question's own options are on screen, the strip above the
-// box does not repeat them: it shrinks to its label and Dismiss.
+// box does not repeat them: it is away, and the line under the box dismisses.
 let askWatch = null;
 function watchQuestion() {
   if (askWatch) { askWatch.disconnect(); askWatch = null; }
@@ -789,21 +794,35 @@ function titleNotice(d) {
 function titleNode(ev) {
   const d = ev.data || {};
   const who = d.by === 'summary' ? '' : d.by === 'finalechat' ? ' (from the phone app)' : ' (set by hand)';
-  if (d.title && NAMED.has(ev)) return h('div', {class: 'notice'}, `titled “${d.title}”${who}`);
-  if (who && titleNotice(d)) return h('div', {class: 'notice'}, titleNotice(d));
+  if (d.title && NAMED.has(ev)) return notice(`titled “${d.title}”${who}`);
+  if (who && titleNotice(d)) return notice(titleNotice(d));
   return activityShown() && d.description ? act(ev, '', 'summary', d.description) : null;
 }
 
+// A notice is one quiet line of the chat. A long one is cut to the line
+// and opens on a click; one that divides the conversation (a start, an
+// end, a fresh conversation) is ruled across.
+function notice(text, rule, full) {
+  const long = !!full || text.length > 70;
+  return h('div', {class: 'notice' + (rule ? ' rule' : ''), title: long ? (full || text) : null, onclick: e => e.currentTarget.classList.toggle('open')}, h('span', null, text));
+}
+// shortDir is a folder as a line names it: the end of a long path.
+function shortDir(p, room = 44) {
+  p = String(p || ''); if (p.length <= room) return p;
+  const parts = p.split('/'); let out = parts.pop();
+  while (parts.length && out.length + parts[parts.length - 1].length + 3 <= room) out = parts.pop() + '/' + out;
+  return '…/' + out;
+}
 function chatNode(ev) {
   const d = ev.data || {};
   switch (ev.type) {
     case 'user.message': return h('div', {class: 'msg user'}, h('div', {class: 'bubble'}, d.text ? h('div', {class: 'md', html: md(d.text)}) : null, attachmentsNode(d.attachments)), h('div', {class: 'head'}, 'you' + srcLabel(d.source) + (d.held === 'the session was ending' ? ' · kept for the next run' : '') + ' · ' + fmtTime(ev.ts, true)));
     case 'user.answer': return h('div', {class: 'msg user'}, h('div', {class: 'bubble'}, h('div', {class: 'md', html: md(d.text)}), attachmentsNode(d.attachments)), h('div', {class: 'head'}, 'your answer' + srcLabel(d.source) + ' · ' + fmtTime(ev.ts, true)));
     case 'narrator.message': return h('div', {class: 'msg'}, h('div', {class: 'avatar', ic: 'mark'}), h('div', {class: 'mbody'}, h('div', {class: 'head'}, h('b', null, 'eagent'), h('span', null, fmtTime(ev.ts, true)), d.important ? h('span', {class: 'badge buzz', title: 'sent as important: the phone buzzed'}, 'buzzed') : null), h('div', {class: 'text md', html: md(d.text)}), attachmentsNode(d.attachments)));
-    case 'phone.thread': return h('div', {class: 'notice'}, 'mirrored to your phone' + (d.remote_mode ? ' (remote mode)' : ''));
+    case 'phone.thread': return notice('mirrored to your phone' + (d.remote_mode ? ' (remote mode)' : ''));
     case 'thread.title': return titleNode(ev);
-    case 'cwd.change': return !ev.task ? h('div', {class: 'notice'}, 'working directory is now ' + d.path) : null;
-    case 'user.dismiss': return h('div', {class: 'notice'}, 'you dismissed the question' + srcLabel(d.source) + ' · nothing was sent to the agent');
+    case 'cwd.change': return !ev.task ? notice('working directory is now ' + shortDir(d.path), false, 'working directory is now ' + d.path) : null;
+    case 'user.dismiss': return notice('you dismissed the question' + srcLabel(d.source) + ' · nothing was sent to the agent');
     case 'narrator.question': {
       const answered = S.events.find(e => e.type === 'user.answer' && e.data && e.data.question_id === d.id);
       const dismissed = S.events.find(e => e.type === 'user.dismiss' && e.data && e.data.question_id === d.id);
@@ -811,13 +830,17 @@ function chatNode(ev) {
         h('div', {class: 'qcard' + (answered || dismissed ? ' closed' : '')}, h('div', {class: 'text md', html: md(d.text)}),
           answered ? h('div', {class: 'answered'}, 'you answered: ' + answered.data.text) : dismissed ? h('div', {class: 'answered'}, 'dismissed without an answer') : h('div', {class: 'options'}, ...(d.options || []).map(o => h('button', {disabled: !!ARCHIVE, onclick: () => answer(o)}, o))))));
     }
-    case 'session.start': { const m = d.models || {}; const models = m.eagent ? 'eagent on ' + shortModel(m.eagent) : m.orchestrator ? ['orchestrator', 'task', 'narrator'].map(a => shortModel(m[a]) || '?').join(' / ') : ''; return h('div', {class: 'notice'}, `session started ${fmtDate(ev.ts)}` + (models ? ` · ${models}` : '') + (d.config ? ` · ${d.config}` : '')); }
-    case 'session.resume': return h('div', {class: 'notice'}, 'session resumed ' + fmtDate(ev.ts) + (d.closed && d.closed.length ? ' · ' + d.closed.join('; ') : ''));
-    case 'session.end': return h('div', {class: 'notice'}, `session ended (${d.reason}) ${fmtDate(ev.ts)}`);
-    case 'subsession.start': return d.reason === 'rollover' ? h('div', {class: 'notice'}, `fresh conversation (subsession ${d.index + 1}); a briefing carried over`)
-      : d.reason === 'upgrade' ? h('div', {class: 'notice'}, `the current eagent took this older session over here (subsession ${d.index + 1}); it continues from a briefing written from the record above`) : null;
-    case 'relay.start': return h('div', {class: 'notice'}, `${agentWho(d.name, d)} ${d.resumed ? 'resumed' : 'started'} in ${d.dir}` + (d.model || d.effort ? ` · ${[shortModel(d.model), d.effort].filter(Boolean).join(' ')}` : ''));
-    case 'relay.end': return h('div', {class: 'notice'}, `${agentWho(d.name)} stopped`);
+    case 'session.start': { const m = d.models || {}; const models = m.eagent ? 'eagent on ' + shortModel(m.eagent) : m.orchestrator ? ['orchestrator', 'task', 'narrator'].map(a => shortModel(m[a]) || '?').join(' / ') : ''; return notice(`session started ${fmtDate(ev.ts)}` + (models ? ` · ${models}` : '') + (d.config ? ` · ${d.config}` : ''), true); }
+    case 'session.resume': return notice('session resumed ' + fmtDate(ev.ts) + (d.closed && d.closed.length ? ' · ' + d.closed.join('; ') : ''), true);
+    case 'session.end': return notice(`session ended (${d.reason}) ${fmtDate(ev.ts)}`, true);
+    case 'subsession.start': return d.reason === 'rollover' ? notice(`fresh conversation (subsession ${d.index + 1}); a briefing carried over`, true)
+      : d.reason === 'upgrade' ? notice(`the current eagent took this older session over here (subsession ${d.index + 1}); it continues from a briefing written from the record above`, true) : null;
+    case 'relay.start': {
+      const runs = d.model || d.effort ? ` · ${[shortModel(d.model), d.effort].filter(Boolean).join(' ')}` : '';
+      const head = `${agentWho(d.name, d)} ${d.resumed ? 'resumed' : 'started'} in `;
+      return notice(head + shortDir(d.dir) + runs, false, head + d.dir + runs);
+    }
+    case 'relay.end': return notice(`${agentWho(d.name)} stopped`);
     case 'relay.turn': {
       const text = String(d.text || '').trim();
       const who = agentWho(d.name);
@@ -842,11 +865,11 @@ function chatNode(ev) {
     }
     case 'relay.state':
       // A stop on a dialog and an exit are notices; the rest is activity.
-      if (d.state === 'blocked') return h('div', {class: 'notice'}, `${agentWho(d.name)} is stopped on a dialog` + (d.detail ? ': ' + clip(d.detail, 160) : ''));
-      if (d.state === 'exited') return h('div', {class: 'notice'}, `${agentWho(d.name)} exited` + (d.detail ? ': ' + clip(d.detail, 160) : ''));
+      if (d.state === 'blocked') return notice(`${agentWho(d.name)} is stopped on a dialog` + (d.detail ? ': ' + clip(d.detail, 160) : ''));
+      if (d.state === 'exited') return notice(`${agentWho(d.name)} exited` + (d.detail ? ': ' + clip(d.detail, 160) : ''));
       break;
-    case 'relay.limit': return h('div', {class: 'notice'}, `${agentWho(d.name)} usage` + (d.exhausted ? ' ran out' : d.used_percent ? ` at ${Math.round(d.used_percent)}%` : '') + (d.window ? ` (${d.window})` : '') + (d.resets_at ? `, resets ${fmtDate(d.resets_at)}` : '') + (d.text ? ': ' + clip(d.text, 160) : ''));
-    case 'relay.autopilot': return h('div', {class: 'notice'}, d.off ? `autopilot off for ${agentWho(d.name)}` : `autopilot on for ${agentWho(d.name)}` + (d.until ? ` until ${fmtDate(d.until)}` : '') + (d.instruction ? ': ' + clip(d.instruction, 160) : ''));
+    case 'relay.limit': return notice(`${agentWho(d.name)} usage` + (d.exhausted ? ' ran out' : d.used_percent ? ` at ${Math.round(d.used_percent)}%` : '') + (d.window ? ` (${d.window})` : '') + (d.resets_at ? `, resets ${fmtDate(d.resets_at)}` : '') + (d.text ? ': ' + clip(d.text, 160) : ''));
+    case 'relay.autopilot': return notice(d.off ? `autopilot off for ${agentWho(d.name)}` : `autopilot on for ${agentWho(d.name)}` + (d.until ? ` until ${fmtDate(d.until)}` : '') + (d.instruction ? ': ' + clip(d.instruction, 160) : ''));
     case 'error': return act(ev, 'bad', 'error', d.where + ': ' + d.text);
   }
   if (!activityShown()) return null;
@@ -1045,9 +1068,9 @@ function renderUsage(pane) {
   }
   const table = h('table', null, h('thead', null, h('tr', null, ...['agent', 'model', 'state', 'turns', 'folder'].map(x => h('th', null, x)))),
     h('tbody', null, ...agents.map(a => h('tr', null, h('td', null, h('b', null, a.who), a.label && a.label !== a.who ? h('span', {class: 'sub'}, ' ' + a.label) : null),
-      h('td', null, [shortModel(a.model), a.effort].filter(Boolean).join(' ') || h('span', {class: 'sub'}, 'its own default')),
+      h('td', {class: 'nowrap'}, [shortModel(a.model), a.effort].filter(Boolean).join(' ') || h('span', {class: 'sub'}, 'its own default')),
       h('td', null, h('span', {class: 'badge ' + a.state}, a.state), a.autopilot ? h('span', {class: 'badge', style: 'margin-left:6px'}, 'autopilot') : null),
-      h('td', {class: 'num'}, a.turns), h('td', {class: 'wrap'}, h('code', {class: 'inline'}, a.dir))))));
+      h('td', {class: 'num'}, a.turns), h('td', {class: 'dir', title: a.dir}, h('code', {class: 'inline'}, shortDir(a.dir, 56)))))));
   const charts = evs ? chartsCard(d, pane.clientWidth, evs) : h('div', {class: 'card loading'}, h('h3', null, 'Timeline'), h('div', {class: 'sub'}, 'Reading the session…'));
   const parts = [usage.children.length ? usage : null, charts, h('div', {class: 'card'}, h('h3', null, 'Agents'), agents.length ? table : h('div', {class: 'sub'}, d.legacy ? 'This session is from before eagent ran an agent in a terminal.' : 'No agent has been started.'))];
   const scheds = schedulesOf(evs || []);
@@ -1298,7 +1321,22 @@ function summary(ev) {
     case 'proc.pid': return `${d.handle} pid ${d.pid}`;
     case 'narrator.trim': return `narrator conversation trimmed from #${d.from_seq}` + (d.recap ? ': ' + clip(d.recap, 200) : '');
     case 'subsession.start': return `${d.file || 'conversation ' + ((d.index || 0) + 1)} (${d.reason})`;
-    default: return clip(JSON.stringify(d), 200);
+    case 'session.start': return 'started' + (d.cwd ? ' in ' + d.cwd : '') + (d.config ? ' · ' + d.config : '');
+    case 'session.resume': return 'resumed' + (d.closed && d.closed.length ? ' · ' + d.closed.join('; ') : '');
+    case 'session.end': return 'ended' + (d.reason ? ` (${d.reason})` : '');
+    case 'phone.thread': return 'mirrored to the phone' + (d.remote_mode ? ' (remote mode)' : '') + (d.external_id ? ' · ' + d.external_id : '');
+    case 'relay.delivered': return `${d.name}: ` + (d.ok ? 'delivered' : d.outcome === 'not_sent' ? 'not sent' : 'not confirmed') + (d.detail ? ': ' + clip(d.detail, 200) : '');
+    case 'relay.end': return `${d.name} stopped` + (d.reason ? ` (${d.reason})` : '');
+    case 'relay.limit': return `${d.name} usage` + (d.exhausted ? ' ran out' : d.used_percent ? ` at ${Math.round(d.used_percent)}%` : '') + (d.window ? ` (${d.window})` : '') + (d.text ? ': ' + clip(d.text, 160) : '');
+    case 'relay.autopilot': return d.off ? `autopilot off for ${d.name}` : `autopilot on for ${d.name}` + (d.instruction ? ': ' + clip(d.instruction, 200) : '');
+    case 'schedule.create': return [d.id, d.kind, d.spec].filter(Boolean).join(' ') + (d.note ? ': ' + clip(d.note, 200) : '');
+    case 'schedule.fire': return `${d.id} fired` + (d.note ? ': ' + clip(d.note, 200) : '');
+    case 'schedule.cancel': return `${d.id} cancelled` + (d.reason ? ': ' + clip(d.reason, 200) : '');
+    case 'user.answer': return clip(d.text, 240);
+    case 'user.dismiss': return 'dismissed the question; nothing was sent';
+    case 'error': return [d.where, d.text].filter(Boolean).join(': ');
+    case 'route': return `${d.actor} → ${d.model}`;
+    default: { const j = JSON.stringify(d); return j === '{}' ? '' : clip(j, 200); }
   }
 }
 
@@ -1331,12 +1369,12 @@ let starterSeq = 0;
 function starter(opts = {}) {
   const ta = h('textarea', {placeholder: 'What should the agent do? This is sent to it word for word.', 'aria-label': 'First message', rows: 3}, opts.project ? '' : S.newDraft);
   const dir = h('input', {type: 'text', placeholder: 'the project root', autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Folder'});
-  const agentSel = h('select', {'aria-label': 'Agent'}, h('option', {value: ''}, 'loading agents…'));
+  const agentSel = h('select', {'aria-label': 'Agent'}, h('option', {value: ''}, 'the default agent'));
   const listId = 'agent-models-' + (++starterSeq);
   const modelList = h('datalist', {id: listId});
   const model = h('input', {type: 'text', list: listId, autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Its model'});
   const effortSel = h('select', {'aria-label': 'Its effort'});
-  const what = h('span', null, 'loading agents…');
+  const what = h('span', null, 'the default agent');
   let agents = [];
   const picked = () => agents.find(a => a.name === agentSel.value);
   const describe = () => {
