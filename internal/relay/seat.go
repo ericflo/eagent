@@ -477,6 +477,14 @@ func (s *Seat) emitAside(ev Event) {
 	if s.eventsClosed {
 		return // watching is over: nobody reads events any more
 	}
+	// With room it goes out, also once the seat is being closed: what a
+	// closing seat says of its sends is still read. Only a wait for room
+	// ends with the close.
+	select {
+	case s.events <- ev:
+		return
+	default:
+	}
 	select {
 	case s.events <- ev:
 	case <-s.stop:
@@ -888,24 +896,6 @@ var heldGrace = 5 * time.Second
 // there. Tests shorten it.
 var aliveEvery = 3 * time.Second
 
-// sweepSpool takes every message still waiting unclaimed in the spool, with
-// the rename a hook claims one with, and reports each not sent with detail:
-// the agent that would have taken it is gone. One a hook claimed may have
-// gone in, and is left to be reported as a send that may have.
-func (s *Seat) sweepSpool(detail string) {
-	if s.spec.Spool == "" {
-		return
-	}
-	taken, _ := takeSpool(s.spec.Spool)
-	for _, path := range taken {
-		_ = os.Remove(path)
-		if _, id, ok := strings.Cut(strings.TrimSuffix(filepath.Base(path), ".txt.taken"), "-"); ok {
-			s.untrack(id)
-			s.emit(Event{Kind: KindDelivered, SendID: id, OK: false, Outcome: OutcomeNotSent, Detail: detail})
-		}
-	}
-}
-
 // reportLeftOvers reports undelivered every message still in the spool
 // heldGrace after the transcript showed the agent's turn over: the Stop
 // hook runs only at a turn's end, so nothing will hand them over now (an
@@ -932,9 +922,12 @@ func (s *Seat) reportLeftOvers(now time.Time) { s.leftOvers(now, true) }
 // nothing is taken from the spool, and a claimed file is the hook's
 // hand-over under way: only a held message whose file is gone is lost.
 func (s *Seat) leftOvers(now time.Time, sweep bool) {
+	// Not once the seat is closed: nothing it says from then on is sure
+	// to be heard, and what waits in the spool is its closer's to take
+	// back.
 	s.mu.Lock()
 	end := s.turnEndAt
-	over := s.state == "idle" && !end.IsZero() && now.Sub(end) >= heldGrace
+	over := !s.closed && s.state == "idle" && !end.IsZero() && now.Sub(end) >= heldGrace
 	s.mu.Unlock()
 	if !over {
 		return
@@ -1135,8 +1128,9 @@ func spoolWaits(names []string, id string) bool {
 // Unspool takes held message id back from the spool, with the rename a hook
 // claims it with, and says whether it could: false once a hook or a sweep
 // has claimed it. The seat does it for a hand-over its stop cut short; the
-// harness for an agent that is to be started again, whose launch clears
-// the spool. Taken back, the message certainly did not go.
+// harness for an agent that is gone: it exited, was stopped, or is to be
+// started again (the launch clears the spool). Taken back, the message
+// certainly did not go.
 func Unspool(spool, id string) bool {
 	for _, n := range spoolNames(spool) {
 		path := filepath.Join(spool, n)
@@ -1500,12 +1494,14 @@ func (s *Seat) watch() {
 			} else if missed++; missed >= 2 {
 				// The terminal is gone, as after Close: a send on its way
 				// types and holds nothing more (the terminal's name and the
-				// spool are the next agent's once one is started).
+				// spool are the next agent's once one is started). What
+				// still waits in the spool is left there: whoever records
+				// the exit takes it back (the harness's takeBack), in the
+				// same step that records it not sent.
 				s.mu.Lock()
 				s.closed = true
 				s.mu.Unlock()
 				screen, _ := s.host.Capture(s.target, 15)
-				s.sweepSpool(s.agent.Label() + " exited before it took this message, so it was not delivered; send it again if it is still wanted")
 				s.setState("exited", lastLines(screen, 6))
 				return
 			}

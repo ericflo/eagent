@@ -136,9 +136,9 @@ func (h r19SlowLastLook) Capture(target string, lines int) (string, error) {
 }
 
 // Closing a seat whose agent has exited still waits for its watcher's last
-// steps, as closing any seat does: a restart clears the spool and starts
-// the next agent once Kill returns, and the old watcher, which sweeps the
-// spool as it ends, must be done with it by then.
+// steps, as closing any seat does: a restart starts the next agent under
+// the terminal's name once Kill returns, and the old watcher, which looks
+// at that terminal once more as it ends, must be done with it by then.
 func TestClosingASeatWhoseAgentExitedWaitsForItsWatcher(t *testing.T) {
 	saved := aliveEvery
 	aliveEvery = time.Millisecond

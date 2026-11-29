@@ -174,10 +174,12 @@ func TestK2AClaudesAPIErrorEndsItsTurn(t *testing.T) {
 }
 
 // A6, the agent's exit: a message still waiting unclaimed in the spool
-// when the agent's pane is gone certainly did not go in, and is reported
-// not sent before the seat says exited (so the exit does not call it a
-// send that may have gone). One a hook had claimed is left as it was.
-func TestK2AHeldMessageInTheSpoolAtAnExitIsNotSent(t *testing.T) {
+// when the agent's pane is gone certainly did not go in. The seat says
+// exited and leaves it where it is, for whoever records the exit to take
+// back in the step that records it not sent (the harness's takeBack: two
+// takers lost it between them, the twentieth review's finding 2). One a
+// hook had claimed is left as it was.
+func TestK2AHeldMessageInTheSpoolAtAnExitIsLeftToBeTakenBack(t *testing.T) {
 	saved := aliveEvery
 	aliveEvery = time.Millisecond
 	t.Cleanup(func() { aliveEvery = saved })
@@ -212,8 +214,14 @@ func TestK2AHeldMessageInTheSpoolAtAnExitIsNotSent(t *testing.T) {
 			break
 		}
 	}
-	if !slices.Equal(got, []string{"r1:" + OutcomeNotSent}) {
-		t.Fatalf("before the exit: %v; want r1 not sent", got)
+	if len(got) != 0 {
+		t.Errorf("before the exit the seat said of its sends: %v; want nothing", got)
+	}
+	if !Unspool(spool, "r1") {
+		t.Errorf("r1 can no longer be taken back from the spool: %v", spoolNames(spool))
+	}
+	if names := spoolNames(spool); len(names) != 1 || !strings.HasSuffix(names[0], "-r2.txt.taken") {
+		t.Errorf("the spool then holds %v; want the one message a hook had claimed", names)
 	}
 }
 
