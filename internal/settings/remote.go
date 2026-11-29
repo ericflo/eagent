@@ -786,7 +786,7 @@ func (s *Service) ApplyServerEdits(ctx context.Context, serverEdits []control.Ed
 // Prepare produces the exact intended file bytes while the caller holds the
 // project lock. A connector journals these bytes before performing the write.
 func (s *Service) Prepare(p control.Proposal, grant control.Grant) (raw string, etag string, before RemoteView, err error) {
-	return s.prepare(p, grant, false, nil)
+	return s.prepare(p, grant, nil, nil)
 }
 
 // CheckWrite holds a prepared configuration file to the check a fresh
@@ -803,13 +803,15 @@ func (s *Service) CheckWrite(raw string) error {
 
 // prepare is Prepare. A person's pick of a route's model, address or preset
 // brings the rest of the route with it (the summarizer's seed and
-// routePicks); an undo's reversal (undo) writes what it names and no other,
-// and may set a route with no value, which writes it as null (a fallback
-// turned off). Either file is checked as a person's save of it is, except
+// routePicks); an undo's reversal (undoes, the file before the command it
+// reverses) writes what it names and no other, and may set a route with no
+// value, which writes it as null (a fallback turned off). Either file is
+// checked as a person's save of it is, except
 // that for a reversal a route pairing an address and a key variable as a
 // route in force at the command did (inForce, RoutePairs) is checked as
 // one saved here.
-func (s *Service) prepare(p control.Proposal, grant control.Grant, undo bool, inForce [][2]string) (raw string, etag string, before RemoteView, err error) {
+func (s *Service) prepare(p control.Proposal, grant control.Grant, undoes map[string]any, inForce [][2]string) (raw string, etag string, before RemoteView, err error) {
+	undo := undoes != nil
 	picks := !undo
 	before, err = s.RemoteSnapshot(grant)
 	if err != nil {
@@ -954,11 +956,18 @@ func (s *Service) prepare(p control.Proposal, grant control.Grant, undo bool, in
 			}
 		}
 		setPointer(values, "/summarizer/model", route, false)
+		// Where a saved preset gives the summarizer an entry that names
+		// no model (a reply ceiling, say), the route the edits change is
+		// this one, and a pick is compared with it.
+		if own := layers.Summarizer.Model; own != nil && own.Model == "" {
+			layers.Summarizer.Model = &seed
+		}
 	}
 	var named string // the preset the file names, before this change
 	if v, _ := pointerValue(values, "/preset"); v != nil {
 		named, _ = v.(string)
 	}
+	standing, _ := fileValues(res.File.Raw) // the file before these edits
 	for _, e := range p.Edits {
 		if e.Key == "/add_server_url" || e.Key == "/servers" {
 			continue
@@ -972,7 +981,19 @@ func (s *Service) prepare(p control.Proposal, grant control.Grant, undo bool, in
 			}
 			continue
 		}
-		setPointer(values, e.Key, e.Value, e.Op == "unset")
+		v := e.Value
+		// A reversal's "" or 0 where the file before its command held a
+		// null stands in for it (a proposal cannot name a null for a
+		// field). Where the undo puts back a route the file no longer
+		// has, the null is written back with it: the route is as it was,
+		// a fallback written whole among them. In a route that stands,
+		// the stand-in is written, as a person clears the field.
+		if was, had := pointerValue(undoes, e.Key); had && was == nil {
+			if _, stands := pointerValue(standing, e.Key[:strings.LastIndex(e.Key, "/")]); !stands {
+				v = nil
+			}
+		}
+		setPointer(values, e.Key, v, e.Op == "unset")
 	}
 	dropSpentFallback(values)
 	// Picks are compared with the layers the file builds on, which the
@@ -1130,9 +1151,16 @@ func (s *Service) routePicks(values map[string]any, edits []control.Edit, prior 
 			return s.routePicks(values, edits, prior, named, d)
 		}
 	}
-	summarizer := prior.Summarizer.Route(prior.Model)
-	if prior.Summarizer.Model == nil {
-		summarizer.Fallback = nil
+	// The summarizer's route here is its own entry, before and after,
+	// also where the entry names no model and the summarizer runs on the
+	// main model's route: that route is not this entry's to describe, and
+	// what the entry says of where it is reached is still its own. Where
+	// the layers have no entry, its first route is seeded from the main
+	// model's, and that is the one it is compared with.
+	summarizer := prior.Model
+	summarizer.Fallback = nil
+	if own := prior.Summarizer.Model; own != nil {
+		summarizer = *own
 	}
 	// after has the environment applied; a field a variable sets is not
 	// the proposal's to change, so it reads as the layers have it.
@@ -1152,9 +1180,9 @@ func (s *Service) routePicks(values map[string]any, edits []control.Edit, prior 
 		return r
 	}
 	afterMain := layered(after.Model, "/model", prior.Model)
-	afterSummarizer := afterMain
-	if after.Summarizer.Model != nil && after.Summarizer.Model.Model != "" {
-		afterSummarizer = layered(*after.Summarizer.Model, "/summarizer/model", summarizer)
+	var afterSummarizer config.ModelRoute
+	if own := after.Summarizer.Model; own != nil {
+		afterSummarizer = layered(*own, "/summarizer/model", summarizer)
 	}
 	// Every route the file can hold: each one's fallback is a route too,
 	// with an address and a key variable of its own.
@@ -1204,10 +1232,13 @@ func (s *Service) routePicks(values map[string]any, edits []control.Edit, prior 
 		// The window is the new model's: what the file says for the old
 		// one goes, and loading names the new one's (or 0, unknown).
 		give("context_tokens", nil)
-		// A route left with no field of its own in the file (the window
-		// can have been its last) is the layers' as a whole, and nothing
-		// is given to it. What it says of its fallback is no field of its
-		// own: a route there, or that it has none.
+		// The window can have been the last value a fallback written
+		// whole had: it goes from the file, as where the edits leave one
+		// so. A route left with no field of its own in the file is the
+		// layers' as a whole, and nothing is given to it. What it says of
+		// its fallback is no field of its own: a route there, or that it
+		// has none.
+		dropSpentFallback(values)
 		own, _ := pointerValue(values, r.ptr)
 		leaves, _ := own.(map[string]any)
 		if _, fallback := leaves["fallback"]; len(leaves) == 0 || len(leaves) == 1 && fallback {
@@ -1219,10 +1250,13 @@ func (s *Service) routePicks(values map[string]any, edits []control.Edit, prior 
 		}
 		// A preset chosen in the same proposal brings its own effort, as
 		// its suggestion implies: the old preset's is not carried over.
-		// Nor is an effort the proposal unsets: the pick starts from the
-		// one the layers then give.
+		// Nor is a saved preset's that the proposal removes or replaces
+		// (one it adds where none was in force is laid over the file,
+		// whose own effort the pick still starts from), nor an effort
+		// the proposal unsets: the pick starts from the one the layers
+		// then give.
 		seed := r.before
-		if _, named := set["reasoning_effort"]; named || after.Preset != prior.Preset {
+		if _, named := set["reasoning_effort"]; named || after.Preset != prior.Preset || prior.Name != "" && after.Name != prior.Name {
 			seed.ReasoningEffort = r.after.ReasoningEffort
 		}
 		picked, err := config.PickRoute(s.Project, seed, pr.ID, r.after.Model, "")
@@ -1246,9 +1280,6 @@ func (s *Service) routePicks(values map[string]any, edits []control.Edit, prior 
 			give("reasoning_effort", picked.ReasoningEffort)
 		}
 	}
-	// A pick takes the window the file named for the old model with it,
-	// which can be the last value the fallback had.
-	dropSpentFallback(values)
 	if !presetPick {
 		return nil
 	}

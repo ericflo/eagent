@@ -141,7 +141,7 @@ func TestRV16ReviewIsWhatUndoWrites(t *testing.T) {
 				t.Fatal(err)
 			}
 			asReviewed := control.Proposal{Operation: "settings.apply", SchemaVersion: SchemaVersion, ExpectedVersion: ov.Snapshot.Version, Edits: inverse.Edits}
-			reviewedRaw, _, _, err := o.prepare(asReviewed, og, true, nil)
+			reviewedRaw, _, _, err := o.prepare(asReviewed, og, map[string]any{}, nil)
 			if err != nil {
 				t.Fatalf("reviewed edits: %v", err)
 			}
