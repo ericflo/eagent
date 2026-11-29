@@ -1178,12 +1178,11 @@ func (s *Service) routePicks(values map[string]any, edits []control.Edit, prior 
 	walk("/model", &prior.Model, &afterMain, 0)
 	walk("/summarizer/model", &summarizer, &afterSummarizer, 0)
 	for _, r := range routes {
-		// set holds the fields the proposal sets, which keep its values
-		// (one it unsets takes what the pick gives, like one it leaves).
-		// Setting or unsetting a model or an address is a pick: the route
-		// is reached at what results, and the rest of it must match. A
-		// route the edit leaves with no field of its own in the file is the
-		// layers' as a whole, and nothing is given to it.
+		// set holds the fields the proposal names: true for one it sets,
+		// which keeps its value (one it unsets takes what the pick gives,
+		// like one it leaves). Setting or unsetting a model or an address
+		// is a pick: the route is reached at what results, and the rest of
+		// it must match.
 		set, isPick := map[string]bool{}, false
 		for _, e := range edits {
 			if leaf, ok := strings.CutPrefix(e.Key, r.ptr+"/"); ok && !strings.Contains(leaf, "/") {
@@ -1192,11 +1191,6 @@ func (s *Service) routePicks(values map[string]any, edits []control.Edit, prior 
 			}
 		}
 		if !isPick && !(presetPick && r.ptr == "/model") {
-			continue
-		}
-		own, _ := pointerValue(values, r.ptr)
-		leaves, _ := own.(map[string]any)
-		if len(leaves) == 0 || len(leaves) == 1 && leaves["fallback"] != nil {
 			continue
 		}
 		if r.after.Model == r.before.Model && strings.TrimRight(r.after.BaseURL, "/") == strings.TrimRight(r.before.BaseURL, "/") {
@@ -1210,14 +1204,25 @@ func (s *Service) routePicks(values map[string]any, edits []control.Edit, prior 
 		// The window is the new model's: what the file says for the old
 		// one goes, and loading names the new one's (or 0, unknown).
 		give("context_tokens", nil)
+		// A route left with no field of its own in the file (the window
+		// can have been its last) is the layers' as a whole, and nothing
+		// is given to it. What it says of its fallback is no field of its
+		// own: a route there, or that it has none.
+		own, _ := pointerValue(values, r.ptr)
+		leaves, _ := own.(map[string]any)
+		if _, fallback := leaves["fallback"]; len(leaves) == 0 || len(leaves) == 1 && fallback {
+			continue
+		}
 		pr, ok := config.ProviderForURLFor(s.Project, r.after.BaseURL)
 		if !ok {
 			continue
 		}
 		// A preset chosen in the same proposal brings its own effort, as
 		// its suggestion implies: the old preset's is not carried over.
+		// Nor is an effort the proposal unsets: the pick starts from the
+		// one the layers then give.
 		seed := r.before
-		if after.Preset != prior.Preset {
+		if _, named := set["reasoning_effort"]; named || after.Preset != prior.Preset {
 			seed.ReasoningEffort = r.after.ReasoningEffort
 		}
 		picked, err := config.PickRoute(s.Project, seed, pr.ID, r.after.Model, "")
