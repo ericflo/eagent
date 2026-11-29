@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"testing"
 	"time"
 )
 
@@ -57,9 +58,12 @@ type Listed struct {
 // user's own terminal sessions (including ones named "eagent-…" by hand).
 const Prefix = "eagent-relay-"
 
+// liveSocket is the tmux socket of the eagent a person runs.
+const liveSocket = "eagent"
+
 // Socket is the private tmux socket eagent's relays run on (a variable so
 // tests use their own).
-var Socket = "eagent"
+var Socket = liveSocket
 
 // Detect returns the host for a profile's preference: tmux when installed
 // (or asked for), otherwise screen.
@@ -107,12 +111,61 @@ func (Tmux) Name() string { return "tmux" }
 // output pipes are abandoned soon after even if a child keeps them open.
 // A wedged tmux server or a git credential prompt otherwise wedges the
 // session that called it.
+//
+// Every program eagent runs for a relay is made here, so this is also
+// where a test binary is kept to its own (offLimits).
 func bounded(timeout time.Duration, name string, args ...string) (*exec.Cmd, context.CancelFunc) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.WaitDelay = 2 * time.Second
+	cmd.WaitDelay = pipeWait
+	if cmd.Err == nil {
+		cmd.Err = offLimits(cmd.Path, args)
+	}
 	return cmd, cancel
 }
+
+// screenDirAtStart is the folder screen keeps its sessions in for the
+// person running this process, if they set one.
+var screenDirAtStart = os.Getenv("SCREENDIR")
+
+// offLimits is why a test binary does not run a program: nil outside one.
+// A test reaches nothing of the person running it. Tests that started a
+// session by way of the real code used to start a real agent on that
+// person's live socket, signed in as them, and nothing stopped it when
+// the test ended. What a test binary runs: a stand-in the test put under
+// the temp directory, tmux on a socket the test named (never the live one,
+// nor tmux's default server, which is that person's), and screen in a
+// folder (SCREENDIR) the test named. A test of the real agents says so
+// with EAGENT_LIVE_RELAY=1, and still keeps to its own socket.
+func offLimits(program string, args []string) error {
+	if !testing.Testing() {
+		return nil
+	}
+	if abs, err := filepath.Abs(program); err == nil {
+		program = abs
+	}
+	tmp, _ := filepath.Abs(os.TempDir())
+	switch name := filepath.Base(program); {
+	case strings.HasPrefix(program, tmp+string(filepath.Separator)):
+		return nil
+	case name == "tmux":
+		// A bare name: one with a path in it can reach any socket.
+		if len(args) > 1 && args[0] == "-L" && args[1] == filepath.Base(args[1]) && args[1] != liveSocket && args[1] != "default" {
+			return nil
+		}
+	case name == "screen":
+		if dir := os.Getenv("SCREENDIR"); dir != "" && dir != screenDirAtStart {
+			return nil
+		}
+	case os.Getenv("EAGENT_LIVE_RELAY") == "1":
+		return nil
+	}
+	return fmt.Errorf("a test binary does not run %s: it runs a stand-in under its temp directory, tmux on a socket of its own, or screen in a SCREENDIR of its own", program)
+}
+
+// pipeWait is how long a helper command's output is waited for once the
+// command itself has exited. A variable so tests can shorten it.
+var pipeWait = 2 * time.Second
 
 // helperTimeout bounds one tmux or screen command.
 const helperTimeout = 15 * time.Second
@@ -130,30 +183,52 @@ func tmux(stdin []byte, args ...string) (string, error) {
 	return string(out), nil
 }
 
+// tmuxArg keeps one argument an argument. tmux splits its own command line
+// at any argument that ends in ";" (a lone ";" included) and runs what
+// follows as another tmux command, such as run-shell, so a program's
+// arguments, a folder or a key could otherwise run a shell command. tmux
+// reads a trailing "\;" as a literal ";" and leaves every other character
+// alone.
+func tmuxArg(s string) string {
+	if strings.HasSuffix(s, ";") {
+		return s[:len(s)-1] + `\;`
+	}
+	return s
+}
+
+// tmuxSession and tmuxPane name exactly one session: without "=", tmux
+// takes a name no session has as the start of another's name, so a relay
+// that has ended would be read, typed into or killed through a sibling
+// whose name starts with its own ("…-pi" and "…-pi-2").
+func tmuxSession(name string) string { return "=" + name }
+func tmuxPane(name string) string    { return "=" + name + ":" }
+
 func (Tmux) Start(name, dir string, argv, env []string) error {
 	// The scrollback limit only applies to panes created after it is set, so
 	// it goes first, on eagent's private server.
 	args := []string{"start-server", ";", "set-option", "-g", "history-limit", "50000", ";",
-		"new-session", "-d", "-s", name, "-x", "200", "-y", "50", "-c", dir}
+		"new-session", "-d", "-s", tmuxArg(name), "-x", "200", "-y", "50", "-c", tmuxArg(dir)}
 	for _, kv := range env {
-		args = append(args, "-e", kv)
+		args = append(args, "-e", tmuxArg(kv))
 	}
 	args = append(args, "--")
-	args = append(args, argv...)
+	for _, a := range argv {
+		args = append(args, tmuxArg(a))
+	}
 	// Keep the pane when the program exits, so its last words can be read
 	// and the exit noticed rather than the session silently vanishing.
-	args = append(args, ";", "set-option", "-t", name, "remain-on-exit", "on")
+	args = append(args, ";", "set-option", "-t", tmuxPane(name), "remain-on-exit", "on")
 	_, err := tmux(nil, args...)
 	return err
 }
 
 func (Tmux) Alive(name string) bool {
-	out, err := tmux(nil, "display-message", "-p", "-t", name+":", "#{pane_dead}")
+	out, err := tmux(nil, "display-message", "-p", "-t", tmuxPane(name), "#{pane_dead}")
 	return err == nil && strings.TrimSpace(out) == "0"
 }
 
 func (Tmux) PID(name string) int {
-	out, err := tmux(nil, "display-message", "-p", "-t", name+":", "#{pane_pid}")
+	out, err := tmux(nil, "display-message", "-p", "-t", tmuxPane(name), "#{pane_pid}")
 	if err != nil {
 		return 0
 	}
@@ -166,13 +241,14 @@ func (Tmux) Paste(name, text string) error {
 	if _, err := tmux([]byte(text), "load-buffer", "-b", buf, "-"); err != nil {
 		return err
 	}
-	_, err := tmux(nil, "paste-buffer", "-p", "-d", "-b", buf, "-t", name+":")
+	_, err := tmux(nil, "paste-buffer", "-p", "-d", "-b", buf, "-t", tmuxPane(name))
 	return err
 }
 
 func (Tmux) Keys(name string, keys ...string) error {
 	for _, k := range keys {
-		if _, err := tmux(nil, "send-keys", "-t", name+":", k); err != nil {
+		// "--" so a key that starts with "-" is typed, not read as a flag.
+		if _, err := tmux(nil, "send-keys", "-t", tmuxPane(name), "--", tmuxArg(k)); err != nil {
 			return err
 		}
 	}
@@ -181,13 +257,13 @@ func (Tmux) Keys(name string, keys ...string) error {
 
 func (Tmux) Capture(name string, lines int) (string, error) {
 	if lines <= 0 {
-		return tmux(nil, "capture-pane", "-p", "-J", "-t", name+":")
+		return tmux(nil, "capture-pane", "-p", "-J", "-t", tmuxPane(name))
 	}
-	return tmux(nil, "capture-pane", "-p", "-J", "-t", name+":", "-S", "-"+strconv.Itoa(lines))
+	return tmux(nil, "capture-pane", "-p", "-J", "-t", tmuxPane(name), "-S", "-"+strconv.Itoa(lines))
 }
 
 func (Tmux) Kill(name string) error {
-	_, err := tmux(nil, "kill-session", "-t", name)
+	_, err := tmux(nil, "kill-session", "-t", tmuxSession(name))
 	return err
 }
 
@@ -211,8 +287,12 @@ func (Tmux) List() ([]Listed, error) {
 	return listed, nil
 }
 
+// Attach names the session exactly, like every other tmux call, so an
+// ended relay's command never opens a sibling whose name starts with its
+// own. The target is joined to -t: a person pastes this line into a shell,
+// and zsh replaces a word that starts with "=" by a command's path.
 func (Tmux) Attach(name string) []string {
-	return []string{"tmux", "-L", Socket, "attach-session", "-t", name}
+	return []string{"tmux", "-L", Socket, "attach-session", "-t" + tmuxSession(name)}
 }
 
 // ---- screen -----------------------------------------------------------------
@@ -223,8 +303,15 @@ type Screen struct{}
 
 func (Screen) Name() string { return "screen" }
 
+// screen sends a command to the named session only. screen -S takes a name
+// as the start of any session's, so it is given the live session's
+// "pid.name", which no other session can start with.
 func screen(name string, args ...string) (string, error) {
-	cmd, cancel := bounded(helperTimeout, "screen", append([]string{"-S", name, "-p", "0", "-X"}, args...)...)
+	pid := Screen{}.PID(name)
+	if pid <= 0 {
+		return "", fmt.Errorf("screen %s: no session named %s", args[0], name)
+	}
+	cmd, cancel := bounded(helperTimeout, "screen", append([]string{"-S", strconv.Itoa(pid) + "." + name, "-p", "0", "-X"}, args...)...)
 	defer cancel()
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -247,7 +334,8 @@ func (Screen) Start(name, dir string, argv, env []string) error {
 func (s Screen) Alive(name string) bool { return s.PID(name) > 0 }
 
 // PID finds the screen session's pid from `screen -ls` (the session's own
-// pid; its child is the agent).
+// pid; its child is the agent). A session screen lists as dead (its process
+// gone, its socket left behind) has none.
 func (Screen) PID(name string) int {
 	cmd, cancel := bounded(helperTimeout, "screen", "-ls", name)
 	defer cancel()
@@ -262,7 +350,7 @@ func (Screen) PID(name string) int {
 		if tab := strings.IndexAny(rest, " \t"); tab >= 0 {
 			rest = rest[:tab]
 		}
-		if rest != name {
+		if rest != name || strings.Contains(strings.ToLower(line[dot+1+len(rest):]), "dead") {
 			continue
 		}
 		n, _ := strconv.Atoi(line[:dot])
@@ -359,7 +447,15 @@ func (Screen) List() ([]Listed, error) {
 	return listed, nil
 }
 
-func (Screen) Attach(name string) []string { return []string{"screen", "-r", name} }
+// Attach names the live session as pid.name, as the other screen calls do:
+// screen -r takes a bare name as the start of any session's. When the
+// session is gone the command says so rather than attach to a sibling.
+func (Screen) Attach(name string) []string {
+	if pid := (Screen{}).PID(name); pid > 0 {
+		return []string{"screen", "-r", strconv.Itoa(pid) + "." + name}
+	}
+	return []string{"sh", "-c", `echo "screen session $1 is not running" >&2; exit 1`, "sh", name}
+}
 
 // Target is the terminal session name for a relay: the eagent session id
 // and the relay's name, so two sessions' relays never collide.
@@ -408,6 +504,12 @@ func ExpandHome(dir string) string {
 func KillSocket(socket string) {
 	cmd, cancel := bounded(helperTimeout, "tmux", "-L", socket, "kill-server")
 	defer cancel()
+	if cmd.Err != nil {
+		// Not this process's to end (a test binary and the live socket):
+		// its socket file is not this process's to remove either. With
+		// the file gone, the eagent that owns the server starts another.
+		return
+	}
 	_ = cmd.Run()
 	dir := os.Getenv("TMUX_TMPDIR")
 	if dir == "" {

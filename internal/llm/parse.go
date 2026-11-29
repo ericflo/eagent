@@ -11,6 +11,7 @@ import (
 
 var (
 	argKeyValue  = regexp.MustCompile(`(?s)<arg_key>(.*?)</arg_key>\s*<arg_value>(.*?)</arg_value>`)
+	markupTag    = regexp.MustCompile(`<[^<>\s]*>`) // one tag of a model's own markup, such as </tool_call>
 	xmlInvokeTag = regexp.MustCompile(`(?s)<invoke\s+name="([^"]+)"[^>]*>(.*?)</invoke>`)
 	xmlParamTag  = regexp.MustCompile(`(?s)<parameter\s+([^>]*)>(.*?)</parameter>`)
 	xmlAttrName  = regexp.MustCompile(`name="([^"]+)"`)
@@ -256,6 +257,9 @@ func coerceValue(v string) any {
 // {"tasks":"[\"t1\"]<arg_key>timeout_seconds</arg_key><arg_value>600</arg_value>"}.
 // The value is cut at the first tag and the remaining key/value pairs are
 // added as separate arguments. It returns true if anything changed.
+//
+// Only a value that ends in nothing but whole pairs is a leak. Text that
+// names the markup (a message about this parser) is the argument, whole.
 func RepairLeakedArgs(obj map[string]any) bool {
 	changed := false
 	for k, v := range obj {
@@ -264,15 +268,39 @@ func RepairLeakedArgs(obj map[string]any) bool {
 			continue
 		}
 		cut := strings.Index(s, "<arg_key>")
+		pairs := leakedPairs(s[cut:])
+		if pairs == nil {
+			continue
+		}
 		head := strings.TrimSpace(s[:cut])
 		obj[k] = coerceValue(head)
-		for _, kv := range argKeyValue.FindAllStringSubmatch(s[cut:], -1) {
-			key := strings.TrimSpace(kv[1])
-			if _, exists := obj[key]; !exists {
-				obj[key] = coerceValue(strings.TrimSpace(kv[2]))
+		for _, kv := range pairs {
+			if _, exists := obj[kv[0]]; !exists {
+				obj[kv[0]] = coerceValue(kv[1])
 			}
 		}
 		changed = true
 	}
 	return changed
+}
+
+// leakedPairs returns the key/value pairs of tail when it is nothing but
+// whole pairs of leaked argument markup, each key one word, with only
+// space around them and only more markup after them (the end of the
+// call); nil otherwise.
+func leakedPairs(tail string) [][2]string {
+	var pairs [][2]string
+	at := 0
+	for _, m := range argKeyValue.FindAllStringSubmatchIndex(tail, -1) {
+		key := strings.TrimSpace(tail[m[2]:m[3]])
+		if strings.TrimSpace(tail[at:m[0]]) != "" || key == "" || strings.ContainsAny(key, " \t\n<>") {
+			return nil
+		}
+		pairs = append(pairs, [2]string{key, strings.TrimSpace(tail[m[4]:m[5]])})
+		at = m[1]
+	}
+	if strings.TrimSpace(markupTag.ReplaceAllString(tail[at:], "")) != "" {
+		return nil
+	}
+	return pairs
 }
