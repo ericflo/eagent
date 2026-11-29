@@ -380,8 +380,9 @@ func unknownKeys(m map[string]json.RawMessage) []string {
 // Overlay returns the JSON the file needs so that Defaults()+preset+file
 // equals cfg, touching only editor-owned keys: values equal to the base are
 // omitted (a key present on disk but now equal to the base is deleted, sent
-// as a nil RawMessage), routes carry only the fields that differ, and relay
-// carries only its default.
+// as a nil RawMessage), the main route and the summarizer carry only the
+// fields that differ, a fallback that differs from the base's is written
+// whole, and relay carries only its default.
 func Overlay(cfg Config, preset string) (map[string]json.RawMessage, error) {
 	base := Defaults()
 	if preset != "" {
@@ -644,29 +645,18 @@ func diffObjects(have, want json.RawMessage) map[string]json.RawMessage {
 		if ok && bytes.Equal(canon(hv), canon(v)) {
 			continue
 		}
-		// A route inside (a fallback, the summarizer's model) loads field
-		// by field over the one below, so it is written as its own diff:
-		// a field it no longer has becomes null instead of being refilled
-		// from below.
+		// A route inside (a fallback) that differs from the one below is
+		// written whole, as Write and Pin write it (spelledRoute). It
+		// loads field by field over the one below, so what it leaves
+		// empty is null, or the one below would fill it in; it stands as
+		// it is under a preset that has no route there; and it says, as
+		// every route written whole does, that it has no fallback of its
+		// own, by which the app's removal of its values takes its nulls
+		// with it (settings' dropSpentFallback).
 		if ok && object(hv) != nil && object(v) != nil {
-			sub := diffObjects(hv, v)
-			if routeMoved(hv, v) {
-				// As for the main route: a route moved takes the window shown.
-				if _, named := sub["context_tokens"]; !named {
-					if cw := object(v)["context_tokens"]; cw != nil {
-						sub["context_tokens"] = cw
-					}
-				}
-				// And it is a route of its own, not the one below with a
-				// field changed. It says so as a route written whole does
-				// (spelledRoute): that it has no fallback of its own. The
-				// nulls here are then said of it, and go with it when the
-				// app removes its values (settings' dropSpentFallback).
-				if _, has := sub["fallback"]; !has {
-					sub["fallback"] = json.RawMessage("null")
-				}
-			}
-			out[k], _ = json.Marshal(sub)
+			var own ModelRoute
+			_ = json.Unmarshal(v, &own)
+			out[k] = spelledRoute(own)
 			continue
 		}
 		out[k] = v

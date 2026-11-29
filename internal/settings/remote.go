@@ -476,28 +476,25 @@ func (s *Service) loaded(values map[string]any) (config.Config, error) {
 }
 
 // dropSpentFallback removes the main model's fallback from values when a
-// file that wrote it as a route of its own is left holding nothing of it
-// but nulls. The file's writers spell what such a fallback leaves empty
-// as nulls, so that a preset's fallback below cannot fill it in:
-// config.Write and a pinned save, which write it whole, and the editor's
-// ordinary save, which writes its difference from the preset's. The app
-// is not shown those as saved and does not unset them: with every value
-// of the fallback unset they are all that is left of it, a route that
-// does not load. They go with it, and the fallback is then the preset's
-// as a whole, as when a file written by hand has its last field there
-// unset.
+// file that wrote it whole is left holding nothing of it but nulls. The
+// file's writers (config.Write, and the editor's saves of a fallback that
+// differs from the preset's) spell what such a fallback leaves empty as
+// nulls, so that a preset's fallback below cannot fill it in. The app is
+// not shown those as saved and does not unset them: with every value of
+// the fallback unset they are all that is left of it, a route that does
+// not load. They go with it, and the fallback is then the preset's as a
+// whole, as when a file written by hand has its last field there unset.
 //
-// A null that clears part of the preset's own fallback (written by hand,
-// or by the editor for a fallback that keeps the preset's model) is the
-// same in the file, and must stay. A route of its own says whether it
-// has a fallback of its own: the writers spell that for one, nothing
-// written by hand has reason to (a fallback has none), and the app has
-// no field for it. That is the sign.
+// A null written by hand to clear part of the preset's own fallback is
+// the same in the file, and must stay. A route written whole says whether
+// it has a fallback of its own (config's spelledRoute): nothing written
+// by hand has reason to (a fallback has none), and the app has no field
+// for it. That is the sign.
 //
 // No other route needs this: the main model's always has the defaults' or
 // a preset's under it, and no writer spells a null inside the
-// summarizer's own (config's spelled; no preset gives the summarizer a
-// route for the editor's save to differ from).
+// summarizer's own (no preset gives the summarizer a route for one to
+// clear).
 func dropSpentFallback(values map[string]any) {
 	const key = "/model/fallback"
 	v, _ := pointerValue(values, key)

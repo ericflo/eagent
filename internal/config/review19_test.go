@@ -9,7 +9,7 @@ import (
 
 // The nineteenth review, finding 6: what the writers spell of the
 // summarizer's own route, and how the editor's ordinary save writes a
-// route of its own.
+// fallback over a preset's.
 
 func r19Summarizer() Summarizer {
 	route := ModelRoute{Protocol: "openai-chat", BaseURL: "https://api.deepinfra.com/v1/openai", Model: "zai-org/GLM-5.2", APIKeyEnv: "DEEPINFRA_API_KEY", ContextTokens: 100000}
@@ -20,7 +20,7 @@ func r19Summarizer() Summarizer {
 }
 
 // The project file is written with no null inside the summarizer's own
-// route, by `eagent config --write` and by the pinned save. Nothing gives
+// route, by `eagent config --write` and by the editor's two saves. Nothing gives
 // the summarizer a route under that file (no preset does), so a null
 // there would clear nothing; and the app, which is not shown a null as
 // saved, would leave it behind as a route that does not load when it
@@ -37,12 +37,18 @@ func TestTheProjectFileIsWrittenWithNoNullInsideTheSummarizersRoute(t *testing.T
 	}
 	cfg := Defaults()
 	cfg.Summarizer = r19Summarizer()
-	for _, how := range []string{"config --write", "a pinned save"} {
+	for _, how := range []string{"config --write", "a pinned save", "an ordinary save"} {
 		project := t.TempDir()
 		var err error
-		if how == "a pinned save" {
+		switch how {
+		case "a pinned save":
 			_, err = SaveFile(project, Pin(cfg, ""), "", false)
-		} else {
+		case "an ordinary save":
+			var edits map[string]json.RawMessage
+			if edits, err = Overlay(cfg, ""); err == nil {
+				_, err = SaveFile(project, edits, "", false)
+			}
+		default:
 			_, err = Write(project, cfg)
 		}
 		if err != nil {
@@ -84,23 +90,29 @@ func TestASavedPresetStillClearsWhatTheFilesSummarizerRouteHas(t *testing.T) {
 	sameValues(t, "a saved preset", got, cfg)
 }
 
-// The editor's ordinary save writes a route inside as its difference from
-// the one below. One at another model or address is a route of its own
-// and says so, as a route written whole does: it has no fallback of its
-// own ("fallback": null). One that keeps the model below only changes
-// fields of that route, and says nothing of the kind. A fallback the
-// route does have is written as it is.
-func TestADifferenceSaysWhichRouteIsOneOfItsOwn(t *testing.T) {
-	const below = `{"route":{"model":"a","base_url":"https://one.example/v1","reasoning_effort":"high"}}`
+// The editor's ordinary save writes a route inside that differs from the
+// one below whole: every field it has, null for what it leaves empty, and
+// that it has no fallback of its own ("fallback": null), or the fallback
+// it does have, whole as well. So it is with another model, and with the
+// same model and one field cleared.
+func TestADifferenceWritesARouteInsideWhole(t *testing.T) {
+	const below = `{"route":{"model":"a","base_url":"https://one.example/v1","protocol":"openai-chat","reasoning_effort":"high"}}`
 	for _, c := range []struct{ name, want, fallback string }{
-		{"another model", `{"route":{"model":"b","base_url":"https://one.example/v1"}}`, "null"},
-		{"the same model, its effort cleared", `{"route":{"model":"a","base_url":"https://one.example/v1"}}`, ""},
-		{"another model, with a fallback", `{"route":{"model":"b","base_url":"https://one.example/v1","fallback":{"model":"c"}}}`, `{"model":"c"}`},
+		{"another model", `{"route":{"model":"b","base_url":"https://one.example/v1","protocol":"openai-chat","reasoning_effort":"high"}}`, "null"},
+		{"the same model, its effort cleared", `{"route":{"model":"a","base_url":"https://one.example/v1","protocol":"openai-chat"}}`, "null"},
+		{"another model, with a fallback", `{"route":{"model":"b","base_url":"https://one.example/v1","protocol":"openai-chat","fallback":{"model":"c"}}}`, "c"},
 	} {
 		diff := diffObjects(json.RawMessage(below), json.RawMessage(c.want))
 		route := object(diff["route"])
-		if got := string(route["fallback"]); got != c.fallback || string(route["reasoning_effort"]) != "null" {
-			t.Errorf("%s: written as %s; want its fallback as %q and its effort null", c.name, diff["route"], c.fallback)
+		fallback := string(route["fallback"])
+		if inner := object(route["fallback"]); inner != nil {
+			fallback = strings.Trim(string(inner["model"]), `"`)
+			if string(inner["fallback"]) != "null" || string(inner["max_tokens"]) != "null" {
+				t.Errorf("%s: its fallback is written as %s; want it whole", c.name, route["fallback"])
+			}
+		}
+		if fallback != c.fallback || string(route["protocol"]) != `"openai-chat"` || string(route["max_tokens"]) != "null" {
+			t.Errorf("%s: written as %s; want every field, null for the empty ones, and its fallback as %s", c.name, diff["route"], c.fallback)
 		}
 	}
 }

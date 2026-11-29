@@ -590,8 +590,8 @@ func TestUndoingAnAddedRouteInAFileWrittenWholeSinceRemovesIt(t *testing.T) {
 
 // r19Saved is a project whose file the local editor saved in its ordinary
 // way, as the difference from the preset openai-high, with the preset's
-// fallback changed by edit. A field the fallback leaves empty where the
-// preset's has a value is written as null.
+// fallback changed by edit. A fallback that differs from the preset's is
+// written whole, null for what it leaves empty.
 func r19Saved(t *testing.T, edit func(*config.ModelRoute)) (*Service, string) {
 	t.Helper()
 	project := r19Project(t, "write", func(*config.Config) {})
@@ -607,12 +607,13 @@ func r19Saved(t *testing.T, edit func(*config.ModelRoute)) (*Service, string) {
 	return s, project
 }
 
-// The file gives part of a fallback over the preset's: a reply ceiling, and
-// no effort ("reasoning_effort": null, as the local editor writes a field
-// that was emptied). The app unsets the ceiling. What is left of the route
-// still stands over the preset's fallback, so it stays: the fallback keeps
-// running with no effort. (Only a fallback written as a route of its own
-// takes its nulls with it.)
+// The file gives a fallback a reply ceiling and no effort
+// ("reasoning_effort": null) over a preset whose fallback has both:
+// written by hand as those two fields alone, or saved by the local editor
+// as the preset's fallback so changed. The app unsets the ceiling. What
+// is left still stands over the preset's fallback, so it stays: the
+// fallback keeps running with no effort. (Only a fallback a writer wrote
+// whole, once nothing but nulls is left of it, takes them with it.)
 func TestAFallbackThatClearsPartOfAPresetsStaysWhenItsLastValueIsUnset(t *testing.T) {
 	byHand, err := r17Apply(t, r17Case{
 		file:  `{"preset":"openai-high","model":{"fallback":{"max_tokens":5000,"reasoning_effort":null}}}`,
@@ -638,15 +639,46 @@ func TestAFallbackThatClearsPartOfAPresetsStaysWhenItsLastValueIsUnset(t *testin
 	}
 }
 
-// A fallback at a model of its own, saved by the local editor over a
-// preset that has a fallback, is a route of its own, and the nulls the
-// save wrote for what it leaves empty (no effort, no ceiling, where the
-// preset's fallback has both) are said of it. Removed in the app, it goes
-// with them, as one written whole does: the preset's fallback then runs
-// as the preset gives it, and a preset without a fallback can be chosen.
-// (The save wrote no sign that the route was the file's own, so the nulls
-// stayed: the preset's fallback ran with no effort and no ceiling, and
-// the choice was refused.)
+// A fallback the local editor saved over a preset's stands as it is when
+// a preset without a fallback is chosen, whether it is at a model of its
+// own or keeps the preset's model with another reply ceiling. (The save
+// wrote it as its difference from the preset's fallback, leaving out what
+// the two share: under a preset with nothing there it was a route with no
+// address, the file did not load, and the choice was refused.)
+func TestAFallbackTheEditorSavedStandsUnderAPresetWithoutOne(t *testing.T) {
+	for name, edit := range map[string]func(*config.ModelRoute){
+		"another model at the preset's address": func(r *config.ModelRoute) { r.Model = "openai/gpt-6.1-sol" },
+		"the preset's model, another ceiling":   func(r *config.ModelRoute) { r.MaxTokens = 5000 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, project := r19Saved(t, edit)
+			saved, err := config.Load(project, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := tryApply(t, s, control.Edit{Op: "set", Key: "/preset", Value: "glm"}); err != nil {
+				t.Fatalf("choosing a preset without a fallback is refused: %v", err)
+			}
+			cfg, err := config.Load(project, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(cfg.Model.Fallback, saved.Model.Fallback) || cfg.Model.Model != "zai-org/GLM-5.3" {
+				t.Errorf("under the new preset the model is %s and the fallback %+v; want the preset's model and the fallback as saved, %+v", cfg.Model.Model, cfg.Model.Fallback, saved.Model.Fallback)
+			}
+		})
+	}
+}
+
+// A fallback saved by the local editor over a preset that has one is
+// removed in the app like one `eagent config --write` wrote: the nulls
+// the save wrote for what it leaves empty (no effort, no ceiling, where
+// the preset's fallback has both) go with it, the preset's fallback then
+// runs as the preset gives it, and a preset without a fallback can be
+// chosen. (The save wrote the fallback as its difference from the
+// preset's, with no sign that the nulls were its own, so they stayed: the
+// preset's fallback ran with no effort and no ceiling, and the choice was
+// refused.)
 func TestAFallbackOfItsOwnSavedOverAPresetsCanBeRemovedInTheApp(t *testing.T) {
 	s, project := r19Saved(t, func(r *config.ModelRoute) {
 		*r = config.ModelRoute{Protocol: "openai-chat", BaseURL: "https://api.deepinfra.com/v1/openai", Model: "zai-org/GLM-5.2", APIKeyEnv: "DEEPINFRA_API_KEY"}
