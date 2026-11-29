@@ -117,7 +117,7 @@ The flat keys `eagent.tz`, `eagent.locale`, and `eagent.device` are accepted as 
 
 ## Live session controls
 
-Every running session — including one started from the phone's **New session** — gets a session-scoped settings resource automatically. The project's one elected connector process finds sessions with a live runtime heartbeat (it looks at the newest 64 sessions, and at most 40 running ones get a resource; one past that still runs but is not listed as running), keeps one grant per running session on its own connector (the account token plus the local secret prove the owner's installation; grants of stopped sessions are dropped, so they never pile up), publishes each session's resource under its single heartbeat lease, and routes each claimed command to the project or to that session's harness. A session that stops is published once as unavailable and then leaves the thread.
+Every running session — including one started from the phone's **New session** — gets a session-scoped settings resource automatically. The project's one elected connector process finds every session in the project with a live runtime heartbeat (at most 40 running ones get a resource, ordered by most recent activity; one past that still runs but is not listed as running), keeps one grant per running session on its own connector (the account token plus the local secret prove the owner's installation; grants of stopped sessions are dropped, so they never pile up), publishes each session's resource under its single heartbeat lease, and routes each claimed command to the project or to that session's harness. A session that stops is published once as unavailable and then leaves the thread.
 
 These controls affect this process only:
 

@@ -3,6 +3,9 @@ package runtimecontrol
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -103,5 +106,44 @@ func TestStopIsRefusedByARuntimeThatCannotStop(t *testing.T) {
 	}
 	if status, _ := ReadStatus(project, "session"); !status.AvailableUntil.After(time.Now()) {
 		t.Fatal("a refused stop marked the runtime unavailable")
+	}
+}
+
+func TestLiveFiltersHeartbeatsAndPreservesOrder(t *testing.T) {
+	project := t.TempDir()
+	// Before any session has started runtime control, Live returns none.
+	if got := Live(project, []string{"s1"}); len(got) != 0 {
+		t.Fatalf("empty project Live = %v, want none", got)
+	}
+	a, err := New(project, "s-a", FromConfig(config.Defaults()), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	b, err := New(project, "s-b", FromConfig(config.Defaults()), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	stopped, err := New(project, "s-stopped", FromConfig(config.Defaults()), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stopped.Close(); err != nil {
+		t.Fatal(err)
+	}
+	stale, err := New(project, "s-stale", FromConfig(config.Defaults()), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stale.Close()
+	old := time.Now().Add(-10 * time.Minute)
+	if err := os.Chtimes(filepath.Join(project, ".agents/eagent/runtime-control/s-stale/status"), old, old); err != nil {
+		t.Fatal(err)
+	}
+	got := Live(project, []string{"../escape", "missing", "s-b", "s-stopped", "s-stale", "s-a"})
+	want := []string{"s-b", "s-a"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("Live = %v, want %v", got, want)
 	}
 }

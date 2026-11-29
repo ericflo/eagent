@@ -12,6 +12,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/ericflo/eagent/internal/protocol/artifact"
 )
 
 const maxFileBytes = 96 << 10
@@ -217,12 +219,7 @@ func committedIDs(root *os.Root, limit int) ([]string, error) {
 	return ids, nil
 }
 
-func ReadStatus(project, session string) (Status, error) {
-	root, err := openDirectory(project, session, false, "status")
-	if err != nil {
-		return Status{}, err
-	}
-	defer root.Close()
+func readStatusFrom(root *os.Root, session string, now time.Time) (Status, error) {
 	ids, err := committedIDs(root, 32)
 	if err != nil || len(ids) == 0 {
 		return Status{}, fmt.Errorf("runtime status is unavailable")
@@ -231,8 +228,59 @@ func ReadStatus(project, session string) (Status, error) {
 	if err := readCommitted(root, ids[len(ids)-1], &status); err != nil {
 		return Status{}, err
 	}
-	if status.Session != session || len(status.Generation) != 32 || !validID(status.Generation) || status.AvailableUntil.After(time.Now().Add(time.Minute)) {
+	if status.Session != session || len(status.Generation) != 32 || !validID(status.Generation) || status.AvailableUntil.After(now.Add(time.Minute)) {
 		return Status{}, fmt.Errorf("invalid runtime status")
 	}
 	return status, nil
+}
+
+func ReadStatus(project, session string) (Status, error) {
+	root, err := openDirectory(project, session, false, "status")
+	if err != nil {
+		return Status{}, err
+	}
+	defer root.Close()
+	return readStatusFrom(root, session, time.Now())
+}
+
+// Live filters sessions to those whose runtime-status heartbeat is live right
+// now, preserving order. It opens the project's runtime-control root once and
+// skips any session whose status directory has not been touched recently, so a
+// large session history stays cheap without dropping older running sessions.
+func Live(project string, sessions []string) []string {
+	if len(sessions) == 0 {
+		return nil
+	}
+	root, err := os.OpenRoot(project)
+	if err != nil {
+		return nil
+	}
+	defer root.Close()
+	rc, err := root.OpenRoot(".agents/eagent/runtime-control")
+	if err != nil {
+		return nil
+	}
+	defer rc.Close()
+	now := time.Now()
+	var out []string
+	for _, session := range sessions {
+		if !artifact.ValidPath(session) || strings.Contains(session, "/") || len(session) > 64 || session == "." || session == ".." {
+			continue
+		}
+		fi, err := rc.Stat(session + "/status")
+		if err != nil || !fi.IsDir() || now.Sub(fi.ModTime()) > 2*time.Minute {
+			continue
+		}
+		statusRoot, err := rc.OpenRoot(session + "/status")
+		if err != nil {
+			continue
+		}
+		status, err := readStatusFrom(statusRoot, session, now)
+		_ = statusRoot.Close()
+		if err != nil || !status.AvailableUntil.After(now) {
+			continue
+		}
+		out = append(out, session)
+	}
+	return out
 }

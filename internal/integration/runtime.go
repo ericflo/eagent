@@ -155,26 +155,50 @@ func impliedBy(implies, values map[string]any) bool {
 const maxSessionResources = 40
 
 // runningSessions lists sessions in the project whose harness is alive right
-// now, proven by a live runtime-status heartbeat. Newest first; only the
-// newest 64 sessions are looked at, so a big session directory stays cheap.
+// now, proven by a live runtime-status heartbeat, most recently active first.
+// Every session in the project is checked (never truncated by creation time),
+// so long-running, restored or resumed sessions keep their controls and stop
+// action even after hundreds of newer sessions have been created.
 func runningSessions(project string) []string {
 	infos, err := store.List(store.Root(project))
 	if err != nil {
 		return nil
 	}
-	sort.Slice(infos, func(i, j int) bool { return infos[i].Started.After(infos[j].Started) })
-	if len(infos) > 64 {
-		infos = infos[:64]
+	return runningSessionsFrom(project, infos)
+}
+
+func runningSessionsFrom(project string, infos []store.Info) []string {
+	if len(infos) == 0 {
+		return nil
 	}
-	var out []string
-	for _, info := range infos {
-		st, err := runtimecontrol.ReadStatus(project, info.ID)
-		if err != nil || !st.AvailableUntil.After(time.Now()) {
-			continue
+	ordered := sortedSessionsByRecent(infos)
+	ids := make([]string, len(ordered))
+	for i, info := range ordered {
+		ids[i] = info.ID
+	}
+	return runtimecontrol.Live(project, ids)
+}
+
+func sessionActivityTime(info store.Info) time.Time {
+	if !info.Modified.IsZero() {
+		return info.Modified
+	}
+	return info.Started
+}
+
+func sortedSessionsByRecent(infos []store.Info) []store.Info {
+	ordered := append([]store.Info(nil), infos...)
+	sort.Slice(ordered, func(i, j int) bool {
+		ti, tj := sessionActivityTime(ordered[i]), sessionActivityTime(ordered[j])
+		if !ti.Equal(tj) {
+			return ti.After(tj)
 		}
-		out = append(out, info.ID)
-	}
-	return out
+		if !ordered[i].Started.Equal(ordered[j].Started) {
+			return ordered[i].Started.After(ordered[j].Started)
+		}
+		return ordered[i].ID > ordered[j].ID
+	})
+	return ordered
 }
 
 // sessionGrants is the grant set the project connector should hold: its

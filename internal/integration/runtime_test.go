@@ -41,6 +41,7 @@ type fakeConnectorServer struct {
 	// features is what GET /me reports to the account; descriptors keeps
 	// each resource's latest published descriptor.
 	features    []string
+	meStatus    int // non-zero overrides GET /api/v1/me status (e.g. 500)
 	descriptors map[string]control.Descriptor
 }
 
@@ -77,7 +78,13 @@ func (f *fakeConnectorServer) serve(w http.ResponseWriter, r *http.Request) {
 	if auth == "Bearer fc_account" && path == "/api/v1/me" {
 		f.mu.Lock()
 		features := f.features
+		status := f.meStatus
 		f.mu.Unlock()
+		if status != 0 {
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(`{"error":{"code":"internal_error","message":"temporary failure"}}`))
+			return
+		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"features": features})
 		return
 	}
@@ -531,4 +538,156 @@ func TestProjectConnectorLeavesStopOutForOlderServers(t *testing.T) {
 	if view, _ = runtimeSnapshot(project, sess.ID, full); len(view.Descriptor.Actions) != 1 || view.Descriptor.Validate(full) != nil {
 		t.Fatalf("stop missing where granted: %+v", view.Descriptor.Actions)
 	}
+}
+
+// Long-running or resumed sessions must keep being discovered as running even
+// after more than 64 newer sessions exist in the project, and must stay
+// linked to the project's settings resource past 100 newer sessions.
+func TestRunningSessionsAndThreadIDsKeepOlderLiveSessions(t *testing.T) {
+	project := t.TempDir()
+	base := time.Now().Add(-200 * time.Hour).Truncate(time.Second)
+
+	// Old session #1: started first, idle for days, but still heartbeating.
+	oldLive, err := store.Create(store.Root(project), base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := oldLive.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// Backdate its jsonl so both Started and Modified are far in the past.
+	oldTime := base
+	if err := os.Chtimes(filepath.Join(oldLive.Path, oldLive.ID+".jsonl"), oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+	ownerOld, err := runtimecontrol.New(project, oldLive.ID, runtimecontrol.FromConfig(config.Defaults()), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ownerOld.Close()
+
+	// Old session #2: started early, stopped, then resumed recently (recent Modified).
+	oldResumed, err := store.Create(store.Root(project), base.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := oldResumed.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Create 115 newer stopped sessions so both old sessions are past the old
+	// 64-session and 100-session Started cutoffs.
+	for i := 1; i <= 115; i++ {
+		at := base.Add(time.Duration(i) * time.Hour)
+		s, err := store.Create(store.Root(project), at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(filepath.Join(s.Path, s.ID+".jsonl"), at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Touch oldResumed's jsonl to now so it looks recently active.
+	now := time.Now()
+	if err := os.Chtimes(filepath.Join(oldResumed.Path, oldResumed.ID+".jsonl"), now, now); err != nil {
+		t.Fatal(err)
+	}
+
+	// One brand-new live session as well.
+	newLive, err := store.Create(store.Root(project), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := newLive.Close(); err != nil {
+		t.Fatal(err)
+	}
+	ownerNew, err := runtimecontrol.New(project, newLive.ID, runtimecontrol.FromConfig(config.Defaults()), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ownerNew.Close()
+
+	live := runningSessions(project)
+	if len(live) != 2 || live[0] != newLive.ID || live[1] != oldLive.ID {
+		t.Fatalf("runningSessions = %v, want [%s %s]", live, newLive.ID, oldLive.ID)
+	}
+
+	threads := projectThreadIDs(project)
+	if len(threads) != 100 {
+		t.Fatalf("len(projectThreadIDs) = %d, want 100", len(threads))
+	}
+	for _, want := range []string{"eagent:" + oldLive.ID, "eagent:" + oldResumed.ID, "eagent:" + newLive.ID} {
+		if !slicesContain(threads, want) {
+			t.Fatalf("projectThreadIDs missing %s", want)
+		}
+	}
+}
+
+// If the connector already holds session.stop on an existing session grant and
+// GET /me fails transiently on reconnect, updating grants for another session
+// must preserve session.stop rather than stripping it.
+func TestProjectConnectorPreservesStopWhenMeFailsOnReconnect(t *testing.T) {
+	t.Setenv("EAGENT_FINALECHAT", "on")
+	t.Setenv("FINALECHAT_TOKEN", "fc_account")
+	project := t.TempDir()
+	now := time.Now()
+	sessA, err := store.Create(store.Root(project), now.Add(-time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = sessA.Close()
+	ownerA, err := runtimecontrol.New(project, sessA.ID, runtimecontrol.FromConfig(config.Defaults()), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ownerA.Close()
+
+	sessB, err := store.Create(store.Root(project), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = sessB.Close()
+	ownerB, err := runtimecontrol.New(project, sessB.ID, runtimecontrol.FromConfig(config.Defaults()), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ownerB.Close()
+
+	projectGrant := (&settings.Service{Project: project}).Grant()
+	grantA, _ := runtimecontrol.Grant(project, sessA.ID)
+	grantB, _ := runtimecontrol.Grant(project, sessB.ID)
+	// Connector starts with grantA (already carrying session.stop) while /me is failing.
+	f, srv := newFakeConnectorServer(t, []control.Grant{projectGrant, grantA})
+	f.meStatus = 500
+	if err := writeJSONAtomic(config.File(project), map[string]any{"finalechat": map[string]any{"base_url": srv.URL}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeJSONAtomic(connectorPath(project), connectorConfig{ID: "connector", Secret: "fcc_test", BaseURL: srv.URL}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- runConnectorAt(ctx, project, connectorPath(project), t.Logf) }()
+
+	f.waitFor(t, ctx, "grant update adding sessB", func() bool { return len(f.connects) > 0 })
+	f.mu.Lock()
+	requested := f.connects[0]
+	f.mu.Unlock()
+	byKey := map[string]control.Grant{}
+	for _, g := range requested {
+		byKey[g.Key] = g
+	}
+	for _, key := range []string{grantA.Key, grantB.Key} {
+		g, ok := byKey[key]
+		if !ok || !slicesContain(g.Operations, runtimecontrol.StopOperation) {
+			t.Fatalf("grant %s missing session.stop when /me failed: %+v", key, requested)
+		}
+	}
+	cancel()
+	<-done
 }

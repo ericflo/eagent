@@ -21,6 +21,7 @@ import (
 	"github.com/ericflo/eagent/internal/protocol/artifact"
 	"github.com/ericflo/eagent/internal/protocol/control"
 	"github.com/ericflo/eagent/internal/relay"
+	"github.com/ericflo/eagent/internal/runtimecontrol"
 	"github.com/ericflo/eagent/internal/settings"
 	"github.com/ericflo/eagent/internal/store"
 )
@@ -297,6 +298,7 @@ func runConnectorAt(ctx context.Context, project, path string, logf func(string,
 	base := "/api/v1/connectors/" + url.PathEscape(local.ID)
 	instance := randomID()
 	heartbeatAttempted := false
+	canStop := false // the server accepts session.stop (feature session-stop.v1)
 	// Retain the same identity and local election lock across network retries.
 	// Otherwise a dropped response makes us conflict with our own live lease.
 	defer func() {
@@ -309,7 +311,7 @@ func runConnectorAt(ctx context.Context, project, path string, logf func(string,
 	}()
 	lastError := ""
 	for ctx.Err() == nil {
-		err := runConnectorConnection(ctx, project, local, client, base, instance, &heartbeatAttempted, logf)
+		err := runConnectorConnection(ctx, project, local, client, base, instance, &heartbeatAttempted, &canStop, logf)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -339,7 +341,7 @@ func runConnectorAt(ctx context.Context, project, path string, logf func(string,
 // session grants in step with the sessions actually running, and executes
 // the commands the app queues for any of them. Everything is pull-based:
 // the app never calls this process; it queues commands that this loop claims.
-func runConnectorConnection(ctx context.Context, project string, local connectorConfig, client *finalechat.Client, base, instance string, heartbeatAttempted *bool, logf func(string, ...any)) error {
+func runConnectorConnection(ctx context.Context, project string, local connectorConfig, client *finalechat.Client, base, instance string, heartbeatAttempted, canStop *bool, logf func(string, ...any)) error {
 	service := &settings.Service{Project: project}
 	expectedGrant := service.Grant()
 	resourceID := ""
@@ -349,9 +351,8 @@ func runConnectorConnection(ctx context.Context, project string, local connector
 	published := map[string]string{} // resource key -> last published version
 	bound := map[string]string{}     // archive artifact -> resource:generation:revision bound
 	siteVersion := ""
-	var grantRetryAfter, siteRetryAfter time.Time
+	var grantRetryAfter, siteRetryAfter, canStopRetryAfter time.Time
 	lastGrantRequest := ""
-	canStop := false // the server accepts session.stop (feature session-stop.v1)
 	for ctx.Err() == nil {
 		var status struct {
 			Connector connectorInfo `json:"connector"`
@@ -382,6 +383,12 @@ func runConnectorConnection(ctx context.Context, project string, local connector
 		for _, g := range status.Connector.Grants {
 			if sid, ok := sessionOfGrant(grant.Key, g); ok {
 				sessionGrant[g.Key], sessionID[g.Key] = g, sid
+				// If the server already granted session.stop on this connector,
+				// remember that immediately so a failed /me check on reconnect
+				// never strips stop from running sessions.
+				if slices.Contains(g.Operations, runtimecontrol.StopOperation) {
+					*canStop = true
+				}
 			}
 		}
 		*heartbeatAttempted = true
@@ -405,25 +412,29 @@ func runConnectorConnection(ctx context.Context, project string, local connector
 			if account != nil && strings.TrimRight(account.BaseURL, "/") != strings.TrimRight(local.BaseURL, "/") {
 				account = nil
 			}
-			// A server that knows session.stop lets each running session
-			// offer it. Once seen it stays on: a failed check must not
-			// narrow the grants and widen them again a minute later.
-			if account != nil && !canStop {
-				meCtx, stop := context.WithTimeout(ctx, 10*time.Second)
-				if me, err := account.Me(meCtx); err == nil {
-					canStop = me.Has("session-stop.v1")
-				}
-				stop()
+		}
+		// A server that knows session.stop lets each running session offer it.
+		// Once seen it stays on across reconnects; if /me fails transiently,
+		// retry after connectorRetry instead of waiting a full minute.
+		if account != nil && !*canStop && !time.Now().Before(canStopRetryAfter) {
+			meCtx, stop := context.WithTimeout(ctx, 10*time.Second)
+			if me, err := account.Me(meCtx); err == nil {
+				*canStop = me.Has("session-stop.v1")
+				canStopRetryAfter = time.Now().Add(time.Minute)
+			} else {
+				canStopRetryAfter = time.Now().Add(connectorRetry)
 			}
+			stop()
 		}
 		view, err := service.RemoteSnapshot(*grant)
 		if err != nil {
 			return err
 		}
-		live := runningSessions(project)
+		infos, _ := store.List(store.Root(project))
+		live := runningSessionsFrom(project, infos)
 		// The conversations whose settings these are, so the app offers the
 		// project defaults in their threads too.
-		view.Snapshot.Details["thread_external_ids"] = projectThreadIDs(project)
+		view.Snapshot.Details["thread_external_ids"] = projectThreadIDsFrom(infos, live)
 		// Where a session started from the phone may begin: the app
 		// offers these, and any absolute path typed in.
 		view.Snapshot.Details["directories"] = directories
@@ -448,7 +459,7 @@ func runConnectorConnection(ctx context.Context, project string, local connector
 		// The account token plus this installation's secret prove the owner's
 		// own connector, so it can change its own grants. The same request is
 		// not repeated for a while if the server does not take it.
-		if want := sessionGrants(project, status.Connector.Grants, *grant, live, canStop); account != nil && !sameGrantKeys(want, status.Connector.Grants) {
+		if want := sessionGrants(project, status.Connector.Grants, *grant, live, *canStop); account != nil && !sameGrantKeys(want, status.Connector.Grants) {
 			raw, _ := json.Marshal(want)
 			if string(raw) != lastGrantRequest || time.Now().After(grantRetryAfter) {
 				lastGrantRequest, grantRetryAfter = string(raw), time.Now().Add(time.Minute)
@@ -576,21 +587,40 @@ func settingsSiteVersion(view settings.RemoteView) string {
 	return fmt.Sprintf("%s:%t:%s:%s", view.Snapshot.Version, view.Snapshot.RuntimeKnown, artifact.Digest(descriptor), artifact.Digest(raw))
 }
 
-// projectThreadIDs names the conversations of this project's newest
-// sessions. The app matches them against its threads; nothing is fetched.
+// projectThreadIDs names the conversations of this project's running and most
+// recently active sessions. The app matches them against its threads; nothing
+// is fetched. The result is sorted so activity in an already-included session
+// does not churn the published snapshot.
 func projectThreadIDs(project string) []string {
 	infos, err := store.List(store.Root(project))
 	if err != nil {
 		return []string{}
 	}
-	sort.Slice(infos, func(i, j int) bool { return infos[i].Started.After(infos[j].Started) })
-	if len(infos) > 100 {
-		infos = infos[:100]
+	return projectThreadIDsFrom(infos, runningSessionsFrom(project, infos))
+}
+
+func projectThreadIDsFrom(infos []store.Info, live []string) []string {
+	const limit = 100
+	seen := make(map[string]bool, limit)
+	ids := make([]string, 0, min(len(infos), limit))
+	for _, sid := range live {
+		if seen[sid] {
+			continue
+		}
+		seen[sid] = true
+		ids = append(ids, "eagent:"+sid)
 	}
-	ids := make([]string, 0, len(infos))
-	for _, info := range infos {
+	for _, info := range sortedSessionsByRecent(infos) {
+		if len(ids) >= limit {
+			break
+		}
+		if seen[info.ID] {
+			continue
+		}
+		seen[info.ID] = true
 		ids = append(ids, "eagent:"+info.ID)
 	}
+	sort.Strings(ids)
 	return ids
 }
 
