@@ -202,6 +202,14 @@ func r4Logged(s *session, what string) int {
 // held its sizes to the estimate alone restarts about every second
 // message from 30% denser on (seven times or more in sixteen).
 //
+// The size set by hand is the tightest case: past eagent's system prompt
+// and tools it holds two or three of these messages, and which of the two
+// turns on a few dozen characters of that prompt (five restarts or seven).
+// Its count is therefore held only to what a restart every second message
+// gives; a session that held its sizes to the estimate alone restarts
+// after single messages there (nine times): over that count, and refused
+// by the check on the messages between restarts as well.
+//
 // The cases run in parallel, each with a session and an agent of its own.
 func TestSmallRouteRestartsMakeRoomWhenTheProviderCountsMore(t *testing.T) {
 	r4ParallelSessions(t)
@@ -215,7 +223,7 @@ func TestSmallRouteRestartsMakeRoomWhenTheProviderCountsMore(t *testing.T) {
 		{"automatic, 10% denser", 0, 11, false, 4},
 		{"automatic, 20% denser", 0, 12, false, 4},
 		{"automatic, 30% denser", 0, 13, false, 5},
-		{"rollover_tokens 12000, 30% denser", 12000, 13, false, 5},
+		{"rollover_tokens 12000, 30% denser", 12000, 13, false, 8},
 		{"automatic, 50% denser", 0, 15, false, 8},
 		{"automatic, 30% denser, no sizes reported", 0, 13, true, 5},
 	} {
