@@ -76,7 +76,7 @@ button.danger { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 4
 button.ghost { border-color: transparent; background: transparent; color: var(--muted); padding: 0 8px; height: 28px; }
 button.ghost:hover { color: var(--ink); background: color-mix(in srgb, var(--ink) 7%, transparent); border-color: transparent; }
 button:disabled { opacity: .5; cursor: default; transform: none; }
-button.small { height: 28px; font-size: 12.5px; padding: 0 10px; border-radius: 8px; }
+button.small, .btn.small { height: 28px; font-size: 12.5px; padding: 0 10px; border-radius: 8px; }
 button.link { height: auto; border: 0; background: none; color: var(--accent); padding: 0; font-size: 12px; font-weight: 550; }
 button.link:hover { text-decoration: underline; background: none; }
 .icon-btn { width: 32px; height: 32px; padding: 0; border-color: transparent; background: transparent; color: var(--muted); border-radius: 9px; flex: none; }
@@ -215,15 +215,20 @@ summary:hover { color: var(--ink); }
 .agents .agent.opens:hover { border-color: var(--line-strong); }
 .agents .agent.opens:hover button, .agents .agent button:hover { background: var(--accent); color: var(--accent-ink); }
 .tabs { display: flex; gap: 2px; align-items: center; padding: 0 22px; min-height: 42px; border-bottom: 1px solid var(--line); flex: none; }
-.tabs a { white-space: nowrap; padding: 0 2px; margin-right: 18px; height: 42px; display: inline-flex; align-items: center; color: var(--muted); text-decoration: none; font-weight: 550; font-size: 13.5px; border-bottom: 2px solid transparent; margin-bottom: -1px; }
-.tabs a:hover { color: var(--ink); }
-.tabs a.active { color: var(--ink); border-bottom-color: var(--accent); }
+.tabs > a { white-space: nowrap; padding: 0 2px; margin-right: 18px; height: 42px; display: inline-flex; align-items: center; color: var(--muted); text-decoration: none; font-weight: 550; font-size: 13.5px; border-bottom: 2px solid transparent; margin-bottom: -1px; }
+.tabs > a:hover { color: var(--ink); }
+.tabs > a.active { color: var(--ink); border-bottom-color: var(--accent); }
 .tabs .spacer { flex: 0 0 6px; }
 .tabs .tools { display: flex; gap: 8px; align-items: center; min-width: 0; flex: 1 1 0; justify-content: flex-end; }
 #session-badges { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px 6px; height: 21px; overflow: hidden; min-width: 0; flex: 1 1 0; }
-.tabs .tools .badge { flex: none; white-space: nowrap; max-width: 100%; }
-.tabs .tools #session-act { flex: none; }
-#session-act { height: 28px; font-size: 12.5px; padding: 0 12px 0 10px; border-radius: 8px; flex: none; margin-left: 4px; }
+.tabs .tools .badge { flex: none; white-space: nowrap; max-width: 100%; text-decoration: none; }
+.tabs .tools a.badge.model:hover { background: var(--accent-soft); color: var(--accent-strong); }
+.tabs .tools #session-act, .tabs .tools #session-reload { flex: none; }
+#session-reload { height: 28px; font-size: 12.5px; padding: 0 10px; border-radius: 8px; flex: none; margin-left: 4px; gap: 5px; }
+#session-reload .ic { width: 13px; height: 13px; }
+#session-reload.busy .ic svg, #ss-reload-btn.busy .ic svg { animation: spin 1s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+#session-act { height: 28px; font-size: 12.5px; padding: 0 12px 0 10px; border-radius: 8px; flex: none; margin-left: 0; }
 #session-act::before { content: ''; width: 8px; height: 8px; border-radius: 2px; background: currentColor; flex: none; }
 #session-act.resume::before { width: 0; height: 0; border-radius: 0; background: none; border-left: 8px solid currentColor; border-top: 5px solid transparent; border-bottom: 5px solid transparent; }
 #session-act.stop { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 35%, var(--line)); }
@@ -640,6 +645,29 @@ pre.screen { max-height: 65vh; overflow: auto; font-size: 11.5px; line-height: 1
 .settings-tabs { display: flex; gap: 4px; }
 .settings-tabs button { border: 0; background: none; border-radius: 0; border-bottom: 2px solid transparent; color: var(--muted); }
 .settings-tabs button[aria-pressed=true] { color: var(--ink); border-bottom-color: var(--accent); }
+
+/* ---- live session settings & reload dialog ---- */
+.ss-body { max-width: 1060px; }
+.ss-reload-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; flex-wrap: wrap; }
+.ss-reload-text { flex: 1 1 340px; min-width: 0; }
+.ss-reload-text h3 { margin-bottom: 4px; }
+.ss-reload-text p.sub { margin: 0; }
+.ss-reload-acts { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; flex: none; }
+.ss-reload-acts .ic { width: 14px; height: 14px; }
+.ss-note { margin: -4px 4px 16px; }
+.ss-relays { display: flex; flex-direction: column; gap: 12px; }
+.ss-relay { padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--panel-2); }
+.ss-relay-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 4px; }
+.ss-relay-head b { font-size: 13.5px; }
+.ss-relay-head button { margin-left: auto; }
+.ss-relay .field { margin: 6px 0 4px; }
+.ss-relay .field .ctl > input, .ss-relay .field .ctl > select { background-color: var(--panel); width: 100%; }
+.ss-run-list { display: flex; flex-direction: column; gap: 8px; max-height: 50vh; overflow-y: auto; margin: 10px 0; }
+.ss-run-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--panel-2); }
+.ss-run-main { flex: 1 1 220px; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.ss-run-main b { font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ss-run-meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.ss-run-acts { display: flex; align-items: center; gap: 6px; flex: none; }
 
 /* ---- small screens ---- */
 @media (max-width: 1100px) {

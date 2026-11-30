@@ -645,6 +645,8 @@ func (p *phone) close(reason string) {
 			body = "eagent was interrupted. Resume the session to continue."
 		case "quit":
 			body = "eagent stopped this session. A reply here resumes it while eagent serve is running."
+		case "reloaded":
+			body = "eagent is reloading this session with updated configuration."
 		}
 		_, _, _ = p.client.Post(ctx, p.ref, finalechat.PostRequest{Body: body, Sender: "system", Format: "text", Notify: boolPtr(false), Meta: map[string]any{"eagent": "session-end", "kind": "session_end", "reason": reason}, ClientKey: p.key("end", reason, strconv.Itoa(p.resumes))})
 	})

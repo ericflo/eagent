@@ -19,6 +19,7 @@ import (
 	"github.com/ericflo/eagent/internal/config"
 	"github.com/ericflo/eagent/internal/finalechat"
 	"github.com/ericflo/eagent/internal/llm"
+	"github.com/ericflo/eagent/internal/projection"
 	"github.com/ericflo/eagent/internal/prompts"
 	"github.com/ericflo/eagent/internal/settings"
 	"github.com/ericflo/eagent/internal/state"
@@ -133,6 +134,7 @@ type phoneView struct {
 
 type runningView struct {
 	ID     string            `json:"id"`
+	Title  string            `json:"title,omitempty"`
 	Models map[string]string `json:"models"`
 }
 
@@ -217,12 +219,19 @@ func (s *Server) getConfig(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 	for _, id := range ids {
 		models := map[string]string{}
+		title := ""
 		if info, err := s.resolve(id); err == nil && info.ID == id {
 			if evs, err := store.Read(info.Path); err == nil {
-				models = state.Replay(evs).Models
+				st := state.Replay(evs)
+				models = st.Models
+				sum := projection.Summary(projectionInfo(info), st)
+				title = sum.Title
+				if title == "" {
+					title = sum.FirstMessage
+				}
 			}
 		}
-		v.Running = append(v.Running, runningView{ID: id, Models: models})
+		v.Running = append(v.Running, runningView{ID: id, Title: title, Models: models})
 	}
 	sort.Slice(v.Running, func(i, j int) bool { return v.Running[i].ID < v.Running[j].ID })
 	if v.Bundles == nil {

@@ -965,6 +965,7 @@ function saveBar() {
   const actions = h('div', {class: 'acts'},
     dirty ? h('button', {class: 'discard', onclick: () => { E.cfg = clone(E.loaded); E.base = E.loadedBase; E.problems = []; rerender(); }}, 'Discard') : null,
     h('button', {disabled: !canAction('bundle.save'), onclick: saveBundleDialog, title: 'Save this setup as a named configuration so it can be picked per session or shared'}, 'Save as bundle…'),
+    dirty || X.remote || !running ? null : h('button', {onclick: runningSessionsDialog, title: 'Reload running sessions onto the saved project configuration without stopping their coding agents, or open their live settings'}, `Reload running (${running})…`),
     dirty || X.remote ? null : h('button', {onclick: () => X.newSessionDialog({project: true})}, 'New session with this'),
     h('button', {class: 'primary', disabled: X.readOnly?.() || !dirty && E.mode !== 'pin' && E.c.resolution.file.exists, onclick: () => save()}, X.remote ? 'Review project changes' : E.c.resolution.file.exists ? 'Save to project' : 'Save to project file'));
   // On a phone the bar is one line, and the rest of it opens from this.
@@ -1007,6 +1008,63 @@ function conflictDialog(body) {
   showModal(h('div', null, h('h2', null, 'The file changed on disk'), h('p', {class: 'sub'}, 'Someone (or another eagent) wrote the project file since this page loaded. Reload to see it, or overwrite it with what you have here.'),
     h('pre', {class: 'code', style: 'max-height:40vh;overflow:auto'}, body && body.current || ''),
     h('div', {class: 'foot'}, h('button', {onclick: () => { closeModal(); E = null; render(); }}, 'Reload'), h('button', {class: 'primary', onclick: () => { closeModal(); E.etag = body.etag || ''; save(); }}, 'Overwrite'))));
+}
+function runningSessionsDialog() {
+  const list = (E && E.c && E.c.running) || [];
+  const status = h('span', {class: 'sub'});
+  const rowStates = list.map(r => {
+    const model = (r.models && (r.models.eagent || r.models.orchestrator)) || '';
+    const modelBadge = h('span', {class: 'badge model'}, model ? (X.shortModel ? X.shortModel(model) : model.split('/').pop()) : '—');
+    const stateBadge = h('span', {class: 'badge running'}, 'running');
+    const reloadOne = async () => {
+      btn.disabled = true;
+      stateBadge.className = 'badge';
+      stateBadge.textContent = 'reloading…';
+      try {
+        const res = await api(`/api/sessions/${encodeURIComponent(r.id)}/reload`, {method: 'POST', body: JSON.stringify({use_project: true})});
+        stateBadge.className = 'badge completed';
+        stateBadge.textContent = 'reloaded';
+        const nm = res && res.models && res.models.eagent;
+        if (nm) modelBadge.textContent = X.shortModel ? X.shortModel(nm) : nm.split('/').pop();
+        return true;
+      } catch (e) {
+        stateBadge.className = 'badge failed';
+        stateBadge.textContent = 'failed';
+        stateBadge.title = e.message;
+        toast(`${r.id}: ${e.message}`, 'bad');
+        btn.disabled = false;
+        return false;
+      }
+    };
+    const btn = h('button', {class: 'small', type: 'button', onclick: async () => {
+      if (await reloadOne()) { toast('Session reloaded'); await load(); rerender(); X.loadSessions?.(); }
+    }}, 'Reload');
+    const row = h('div', {class: 'ss-run-row'},
+      h('div', {class: 'ss-run-main'},
+        h('b', null, r.title || r.id),
+        h('div', {class: 'ss-run-meta'}, h('span', {class: 'badge mono'}, r.id), modelBadge, stateBadge)),
+      h('div', {class: 'ss-run-acts'},
+        h('a', {class: 'btn small', href: `#/s/${encodeURIComponent(r.id)}/settings`, onclick: closeModal}, 'Live settings'),
+        btn));
+    return {r, row, btn, reloadOne};
+  });
+  const allBtn = h('button', {class: 'primary', type: 'button', onclick: async () => {
+    allBtn.disabled = true;
+    status.textContent = 'Reloading…';
+    let ok = 0, fail = 0;
+    for (const item of rowStates) {
+      if (await item.reloadOne()) ok++; else fail++;
+    }
+    status.textContent = fail ? `Reloaded ${ok}, ${fail} failed.` : `Reloaded ${ok} session${ok === 1 ? '' : 's'}.`;
+    toast(fail ? `Reloaded ${ok}, ${fail} failed` : `Reloaded ${ok} session${ok === 1 ? '' : 's'}`, fail ? 'warn' : '');
+    await load(); rerender(); X.loadSessions?.();
+    if (fail) allBtn.disabled = false;
+  }}, `Reload all (${list.length})`);
+  showModal(h('div', null,
+    h('h2', null, `Running sessions (${list.length})`),
+    h('p', {class: 'sub'}, 'Reloading restarts eagent on the saved project configuration without stopping your coding agents. Open Live settings to change a single session without reloading.'),
+    h('div', {class: 'ss-run-list'}, ...rowStates.map(x => x.row)),
+    h('div', {class: 'foot'}, status, h('span', {class: 'grow'}), h('button', {type: 'button', onclick: closeModal}, 'Close'), list.length ? allBtn : null)));
 }
 function saveBundleDialog() {
   const name = h('input', {class: 'search', placeholder: 'name, e.g. eric-fast'});

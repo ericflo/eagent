@@ -29,6 +29,7 @@ const ICONS = {
   clip: 'M20 11.5l-8.2 8.2a5 5 0 0 1-7-7l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4l7.8-7.8',
   folder: 'M3 7a1 1 0 0 1 1-1h5l2 2h8a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z',
   plus: 'M12 5v14 M5 12h14',
+  reload: 'M21 12a9 9 0 1 1-2.64-6.36 M21 3v6h-6',
 };
 function icon(name) {
   const def = ICONS[name] || ''; const spec = typeof def === 'string' ? {box: '0 0 24 24', d: def} : def;
@@ -242,11 +243,17 @@ function route() {
     confirm('You have unsaved configuration changes. Leave and lose them?', {ok: 'Leave', danger: true}).then(yes => { if (!yes) return; window.EagentConfig.reset(); location.hash = target; });
     return;
   }
+  if (window.EagentSessionSettings && /\/settings\/?$/.test(lastHash) && location.hash !== lastHash && window.EagentSessionSettings.dirty()) {
+    const target = location.hash;
+    history.replaceState(null, '', lastHash);
+    confirm('You have unsaved live session settings changes. Leave and lose them?', {ok: 'Leave', danger: true}).then(yes => { if (!yes) return; window.EagentSessionSettings.reset(); location.hash = target; });
+    return;
+  }
   lastHash = location.hash;
   const hash = location.hash.replace(/^#\/?/, '');
   const parts = hash.split('/').filter(Boolean);
   if (parts[0] === 'config') { S.sid = null; S.tab = 'config'; }
-  else if (parts[0] === 's' && parts[1]) { if (S.sid !== parts[1]) { S.open.clear(); S.closed.clear(); } S.sid = parts[1]; S.tab = TABS.includes(parts[2]) ? parts[2] : 'chat'; }
+  else if (parts[0] === 's' && parts[1]) { if (S.sid !== parts[1]) { S.open.clear(); S.closed.clear(); window.EagentSessionSettings?.reset(); } S.sid = parts[1]; S.tab = TABS.includes(parts[2]) ? parts[2] : 'chat'; }
   else { S.sid = null; S.tab = parts[0] === 'new' ? 'new' : 'home'; }
   render();
 }
@@ -382,6 +389,7 @@ function openStream(id, after) {
     // Rebuild the Usage tab only when something it shows changed; open
     // panels survive either way.
     if (S.tab === 'usage' && usageDigest(S.detail) !== usageDigest(before)) renderTab();
+    if (S.tab === 'settings' && (!before || before.alive !== S.detail.alive || before.hosted !== S.detail.hosted)) window.EagentSessionSettings?.refresh();
     renderAgents();
     updateComposer();
     if (S.detail.question && !(before && before.question)) notify('eagent has a question for you');
@@ -416,6 +424,7 @@ function onEvent(ev) {
     }
   }
   else if (S.tab === 'timeline') tlLive(ev);
+  else if (S.tab === 'settings' && ['settings.changed', 'settings.runtime_started', 'route', 'relay.start', 'relay.end', 'session.resume', 'session.end'].includes(ev.type)) window.EagentSessionSettings?.refresh();
   if (ev.type === 'narrator.message' && document.hidden) notify('eagent: ' + clip(ev.data.text, 80));
 }
 // closeQuestionCard redraws a question's card once it is answered or
@@ -439,7 +448,7 @@ function notify(text) {
 // session the orchestrator's.
 const eagentModel = d => (d.models || {}).eagent || (d.models || {}).orchestrator || '';
 const shortModel = m => String(m || '').split('/').pop();
-const TABS = ['chat', 'usage', 'timeline'];
+const TABS = ARCHIVE ? ['chat', 'usage', 'timeline'] : ['chat', 'usage', 'timeline', 'settings'];
 function renderSessionShell() {
   const d = S.detail;
   const tabs = TABS.map((t, i) => h('a', {href: `#/s/${S.sid}/${t}`, class: S.tab === t ? 'active' : '', title: `shortcut: ${i+1}`}, t[0].toUpperCase() + t.slice(1)));
@@ -454,22 +463,53 @@ function renderSessionShell() {
     h('div', {class: 'pane', id: 'pane'}));
   renderAgents();
 }
+async function reloadSession(sid, opts = {}) {
+  if (opts.confirm) {
+    const ok = await confirm('Reload this session with the saved project configuration? Its coding agent keeps running.', {ok: 'Reload'});
+    if (!ok) return false;
+  }
+  const btn = opts.button || null;
+  const origText = btn ? btn.textContent : '';
+  if (btn) { btn.disabled = true; btn.classList.add('busy'); btn.replaceChildren(icon('reload'), 'Reloading…'); }
+  try {
+    const body = opts.useProject ? {use_project: true} : {};
+    await api(`/api/sessions/${encodeURIComponent(sid)}/reload`, {method: 'POST', body: JSON.stringify(body)});
+    toast('Session reloaded');
+    if (S.sid === sid) {
+      try {
+        S.detail = await api(`/api/sessions/${encodeURIComponent(sid)}`);
+        renderLive(); renderTools(); renderAgents(); updateComposer();
+      } catch {}
+    }
+    await loadSessions();
+    if (S.sid === sid && S.tab === 'settings') window.EagentSessionSettings?.refresh({force: true, freshCatalog: true});
+    return true;
+  } catch (e) {
+    toast(e.message, 'bad');
+    return false;
+  } finally {
+    if (btn) { btn.disabled = false; btn.classList.remove('busy'); btn.replaceChildren(icon('reload'), origText || 'Reload'); }
+  }
+}
 // sessionTools is the toolbar beside the tabs: what the session runs on,
-// what it has cost, and Stop or Resume. The button is made once and only
-// relabelled (renderTools), so a click never lands on a button that is
-// being swapped out; what it does is decided when it is clicked. It is the
-// button of the session it was built for, and stays on the page past a
-// click on another session until that one has loaded: it acts on its own
-// session, and while the page's state is not that session's it does what
-// its label says.
+// what it has cost, Reload (for hosted sessions), and Stop or Resume. The
+// buttons are made once and only relabelled or hidden (renderTools), so a
+// click never lands on a button that is being swapped out; what it does is
+// decided when it is clicked. It is the button of the session it was built
+// for, and stays on the page past a click on another session until that one
+// has loaded: it acts on its own session, and while the page's state is not
+// that session's it does what its label says.
 function sessionTools(d) {
   const sid = S.sid;
+  const reload = ARCHIVE ? null : h('button', {id: 'session-reload', class: 'reload' + (d.alive && d.hosted ? '' : ' hidden'), ic: 'reload', title: 'Reload eagent with the saved project configuration without stopping its coding agent', onclick: async () => {
+    await reloadSession(sid, {confirm: true, button: reload});
+  }}, 'Reload');
   const act = ARCHIVE ? null : h('button', {id: 'session-act', class: d.alive ? 'stop' : 'resume', onclick: async () => {
     const alive = S.sid === sid && S.detail ? S.detail.alive : act.textContent === 'Stop';
     if (alive) { if (await confirm('Stop this session and its agent? It can be resumed later.', {ok: 'Stop'})) { try { await api(`/api/sessions/${sid}/stop`, {method: 'POST', body: '{}'}); } catch (e) { toast(e.message, 'bad'); } } return; }
     try { await api(`/api/sessions/${sid}/resume`, {method: 'POST', body: '{}'}); toast('resuming'); } catch (e) { toast(e.message, 'bad'); }
   }}, d.alive ? 'Stop' : 'Resume');
-  return h('div', {class: 'tools', id: 'session-tools'}, h('span', {id: 'session-badges'}, ...toolBadges(d)), act);
+  return h('div', {class: 'tools', id: 'session-tools'}, h('span', {id: 'session-badges'}, ...toolBadges(d)), reload, act);
 }
 // toolBadges are the toolbar's badges for a session's detail.
 function toolBadges(d) {
@@ -478,7 +518,9 @@ function toolBadges(d) {
   // In order of what matters: a badge the row has no room for is left out
   // whole, the last first.
   return [
-    model ? h('span', {class: 'badge model', title: `eagent runs on ${model}`}, shortModel(model)) : null,
+    model ? (!ARCHIVE && d.alive
+      ? h('a', {href: `#/s/${S.sid}/settings`, class: 'badge model', title: `eagent runs on ${model} · click for live settings`}, shortModel(model))
+      : h('span', {class: 'badge model', title: `eagent runs on ${model}`}, shortModel(model))) : null,
     d.duration_s > 0 ? h('span', {class: 'badge', title: 'duration'}, dur(d.duration_s * 1000)) : null,
     cost,
     d.phone ? h('span', {class: 'badge phone', title: `Finalechat thread ${d.phone.external_id}` + (d.phone.remote_mode ? ' · remote mode' : '')}, 'phone') : null,
@@ -488,13 +530,15 @@ function toolBadges(d) {
   ].filter(Boolean);
 }
 // renderTools brings the toolbar up to date with the latest status in
-// place: the badges only when what they show changed, the button only by
-// its label.
+// place: the badges only when what they show changed, the buttons only by
+// label or visibility.
 function renderTools() {
   const badges = $('#session-badges'); if (!badges || !S.detail) return;
   const next = toolBadges(S.detail);
-  const key = nodes => nodes.map(n => n.className + '\u0000' + (n.title || '') + '\u0000' + n.textContent).join('\u0001');
+  const key = nodes => nodes.map(n => n.tagName + '\u0000' + n.className + '\u0000' + (n.title || '') + '\u0000' + n.textContent).join('\u0001');
   if (key(next) !== key([...badges.children])) badges.replaceChildren(...next);
+  const reload = $('#session-reload');
+  if (reload) reload.classList.toggle('hidden', !(S.detail.alive && S.detail.hosted));
   const act = $('#session-act');
   const label = S.detail.alive ? 'Stop' : 'Resume';
   if (act && act.textContent !== label) { act.textContent = label; act.className = S.detail.alive ? 'stop' : 'resume'; }
@@ -552,9 +596,12 @@ function stickChat() {
 }
 function renderTab() {
   const pane = $('#pane'); if (!pane) return;
+  pane.className = 'pane';
+  pane.style.padding = '';
   if (S.tab === 'chat') { renderChat(pane); if (!ARCHIVE) stickChat(); }
   else if (S.tab === 'usage') renderUsage(pane);
   else if (S.tab === 'timeline') renderTimeline(pane);
+  else if (S.tab === 'settings' && !ARCHIVE && window.EagentSessionSettings) window.EagentSessionSettings.render(pane, S.sid);
   if (ARCHIVE) ARCHIVE.changed?.();
 }
 
@@ -1463,7 +1510,7 @@ function showKeys() {
   showModal(h('div', null, h('h2', null, 'Keyboard'),
     h('div', {class: 'klist'},
       row(['n'], 'New session'), row(['s'], 'Search sessions'), row(['j', 'k'], 'Next and previous session'),
-      row(['/'], 'Write a message'), row(['1', '2', '3'], 'Chat, Usage, Timeline'), row(['g'], 'Configuration'), row(['?'], 'This list'), row(['Esc'], 'Close what is open')),
+      row(['/'], 'Write a message'), row(['1', '2', '3', '4'], 'Chat, Usage, Timeline, Settings'), row(['g'], 'Configuration'), row(['?'], 'This list'), row(['Esc'], 'Close what is open')),
     h('div', {class: 'foot'}, h('button', {onclick: closeModal}, 'Close'))), {cls: 'narrow'});
 }
 
@@ -1512,7 +1559,7 @@ document.addEventListener('keydown', e => {
   if (e.key === 'n') { e.preventDefault(); newSession(); }
   else if (e.key === '/' && S.sid) { e.preventDefault(); location.hash = `#/s/${S.sid}/chat`; setTimeout(() => $('#input')?.focus(), 50); }
   else if (e.key === '/' || e.key === 's') { e.preventDefault(); if (e.key === 's') { document.body.classList.add('at-list'); document.body.classList.remove('at-main'); $('#q')?.focus(); } else $('.starter textarea')?.focus(); }
-  else if (['1', '2', '3'].includes(e.key) && S.sid) { location.hash = `#/s/${S.sid}/${TABS[+e.key - 1]}`; }
+  else if (['1', '2', '3', '4'].includes(e.key) && S.sid && TABS[+e.key - 1]) { location.hash = `#/s/${S.sid}/${TABS[+e.key - 1]}`; }
   else if (e.key === 'g') { location.hash = '#/config'; }
   else if (e.key === 'j') stepSession(1);
   else if (e.key === 'k') stepSession(-1);
@@ -1560,7 +1607,7 @@ function render() {
   openSession(S.sid);
 }
 
-window.__eagent = {$, h, api, toast, toastHost, showModal, closeModal, confirm, newSessionDialog, promptEditor, k, money, dur, clip, S, renderLive, closeStream, loadSessions};
+window.__eagent = {$, h, api, toast, toastHost, showModal, closeModal, confirm, newSessionDialog, promptEditor, reloadSession, shortModel, k, money, dur, clip, S, renderLive, renderTools, renderAgents, closeStream, loadSessions};
 
 let resizeTimer = null;
 window.addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => { if (S.sid && S.tab === 'usage') renderTab(); }, 150); });

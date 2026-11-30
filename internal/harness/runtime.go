@@ -1160,6 +1160,24 @@ func (r *Runtime) keptOpen() (kept, agents bool) {
 	return len(r.st.ActiveSchedules()) > 0 && !unanswerable || r.waitingOnPhone() || r.listeningAfterDismissal() || r.commands > 0, false
 }
 
+// Detach ends this harness run cleanly without stopping its coding agents, so
+// a resumed run can reattach to them (for example, to reload configuration).
+// Returns false if the run is already ending.
+func (r *Runtime) Detach(reason string) bool {
+	if reason == "" {
+		reason = "reloaded"
+	}
+	var ok bool
+	r.sync(func() {
+		if r.ending {
+			return
+		}
+		r.beginShutdown(reason, 0)
+		ok = true
+	})
+	return ok
+}
+
 // beginShutdown records the end and stops the turn; finish() completes it.
 func (r *Runtime) beginShutdown(reason string, code int) {
 	r.shutdownOnce.Do(func() {
