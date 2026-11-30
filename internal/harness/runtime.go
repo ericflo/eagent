@@ -176,14 +176,16 @@ type Runtime struct {
 	// down that the record does not account for. Added to on the loop only.
 	relayOps sync.WaitGroup
 
-	turns          turnState             // the model loop (loop.go); loop-owned
-	tokenScale     int                   // provider tokens per 1000 estimated (dossier.go); loop-owned
-	tokenScaleOn   string                // the route tokenScale was learned on (dossier.go); loop-owned
-	summary        summaryKeeper         // the thread's title and summary (summary.go); loop-owned
-	activeSettings runtimecontrol.Values // loop-owned; cfg remains immutable
-	runtimeControl *runtimecontrol.Controller
-	remoteStop     bool   // the app asked this session to stop; see acceptRemoteStop
-	phone          *phone // Finalechat mirror; nil when off
+	turns           turnState             // the model loop (loop.go); loop-owned
+	tokenScale      int                   // provider tokens per 1000 estimated (dossier.go); loop-owned
+	tokenScaleOn    string                // the route tokenScale was learned on (dossier.go); loop-owned
+	learnedWindow   provTokens            // smaller context window learned from an overflow error (dossier.go); loop-owned
+	learnedWindowOn string                // the route learnedWindow was learned on (dossier.go); loop-owned
+	summary         summaryKeeper         // the thread's title and summary (summary.go); loop-owned
+	activeSettings  runtimecontrol.Values // loop-owned; cfg remains immutable
+	runtimeControl  *runtimecontrol.Controller
+	remoteStop      bool   // the app asked this session to stop; see acceptRemoteStop
+	phone           *phone // Finalechat mirror; nil when off
 
 	relays relaySeats
 	timers map[string]*time.Timer // timer id -> the timer eagent set with schedule; loop-owned
@@ -551,7 +553,11 @@ func (r *Runtime) complete(ctx context.Context, who string, req llm.Request, obs
 		// so no client is sent a picture the record says was refused.
 		req = req.WithRefused(known)
 		resp, err := client.Complete(ctx, req, obs)
-		r.calibrate(who, client.Endpoint, req, resp, err)
+		var overflowErr *llm.APIError
+		learnedWin := 0
+		if who == event.ActorEagent && errors.As(err, &overflowErr) {
+			learnedWin = overflowErr.ContextWindow()
+		}
 		// Pictures the provider would not take, whether the call then
 		// went through without them or failed for another reason.
 		// Written down, so the conversation is rendered without them by
@@ -567,6 +573,9 @@ func (r *Runtime) complete(ctx context.Context, who string, req llm.Request, obs
 			if m == nil || m.client == nil || !sameRoute(m.client.Endpoint, client.Endpoint) {
 				return // the route moved on while the call was out
 			}
+			if learnedWin > 0 {
+				r.learnWindow(client.Endpoint, provTokens(learnedWin))
+			}
 			if len(refused) > 0 {
 				r.append(event.New(event.ImagesRefused, event.ActorHarness, event.ImagesRefusedData{Paths: refused}))
 				// A refused picture is not in the conversation, so a look at
@@ -579,6 +588,7 @@ func (r *Runtime) complete(ctx context.Context, who string, req llm.Request, obs
 				m.told = false // it answered
 			}
 		})
+		r.calibrate(who, client.Endpoint, req, resp, err)
 		if err == nil {
 			if offline > 0 {
 				r.ui.Log("%s: %s is reachable again", who, client.Endpoint.BaseURL)

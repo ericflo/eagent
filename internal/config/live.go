@@ -331,10 +331,13 @@ type rawLiveModel struct {
 	Arch                string `json:"arch"`
 	Quantization        string `json:"quantization"`
 	ContextLength       int64  `json:"context_length"`
+	ContextWindow       int64  `json:"context_window"`
 	MaxModelLen         int64  `json:"max_model_len"`
 	MaxContextLength    int64  `json:"max_context_length"`
 	LoadedContextLength int64  `json:"loaded_context_length"`
+	MaxOutputTokens     int64  `json:"max_output_tokens"`
 	Meta                *struct {
+		NCtx      int64 `json:"n_ctx"`
 		NCtxTrain int64 `json:"n_ctx_train"`
 	} `json:"meta"`
 	Limits *struct {
@@ -353,10 +356,11 @@ type rawLiveModel struct {
 	Capabilities json.RawMessage `json:"capabilities"`
 	// Reasoning is an object on OpenRouter ({"mandatory":..., "supported_efforts":[...]})
 	// and a boolean on Loom ("reasoning": true).
-	Reasoning                json.RawMessage `json:"reasoning"`
-	SupportedReasoningLevels []string        `json:"supported_reasoning_levels"`
-	DefaultReasoningLevel    string          `json:"default_reasoning_level"`
-	Loom                     *struct {
+	Reasoning                 json.RawMessage `json:"reasoning"`
+	SupportedReasoningLevels  []string        `json:"supported_reasoning_levels"`
+	SupportedReasoningEfforts []string        `json:"supported_reasoning_efforts"`
+	DefaultReasoningLevel     string          `json:"default_reasoning_level"`
+	Loom                      *struct {
 		Kind     string `json:"kind"`
 		Endpoint string `json:"endpoint"`
 	} `json:"loom"`
@@ -447,18 +451,24 @@ func liveModelFor(pr Provider, rm rawLiveModel) Model {
 	}
 	m.Label = label
 
-	// Context window: loaded_context_length > context_length > max_context_length > max_model_len > meta.n_ctx_train.
-	for _, c := range []int64{rm.LoadedContextLength, rm.ContextLength, rm.MaxContextLength, rm.MaxModelLen} {
+	// Context window: loaded_context_length > context_length > context_window > max_context_length > max_model_len > meta.n_ctx > meta.n_ctx_train.
+	for _, c := range []int64{rm.LoadedContextLength, rm.ContextLength, rm.ContextWindow, rm.MaxContextLength, rm.MaxModelLen} {
 		if c > 0 {
 			m.Context = int(c)
 			break
 		}
 	}
-	if m.Context == 0 && rm.Meta != nil && rm.Meta.NCtxTrain > 0 {
-		m.Context = int(rm.Meta.NCtxTrain)
+	if m.Context == 0 && rm.Meta != nil {
+		if rm.Meta.NCtx > 0 {
+			m.Context = int(rm.Meta.NCtx)
+		} else if rm.Meta.NCtxTrain > 0 {
+			m.Context = int(rm.Meta.NCtxTrain)
+		}
 	}
 	if rm.Limits != nil && rm.Limits.MaxOutputTokens > 0 {
 		m.MaxOutput = int(rm.Limits.MaxOutputTokens)
+	} else if rm.MaxOutputTokens > 0 {
+		m.MaxOutput = int(rm.MaxOutputTokens)
 	}
 
 	// Vision / multimodal detection across OpenRouter, Loom, LM Studio, etc.
@@ -496,7 +506,8 @@ func liveModelFor(pr Provider, rm rawLiveModel) Model {
 		}
 	}
 
-	// Reasoning effort levels: OpenRouter object or Loom supported_reasoning_levels.
+	// Reasoning effort levels: OpenRouter object, Loom supported_reasoning_levels,
+	// or worker-proxy supported_reasoning_efforts.
 	var efforts []string
 	if len(rm.Reasoning) > 0 {
 		var rObj struct {
@@ -508,6 +519,7 @@ func liveModelFor(pr Provider, rm rawLiveModel) Model {
 		}
 	}
 	efforts = append(efforts, rm.SupportedReasoningLevels...)
+	efforts = append(efforts, rm.SupportedReasoningEfforts...)
 	for _, e := range efforts {
 		if EffortIndex(e) < len(EffortOrder) && !slices.Contains(m.Efforts, e) {
 			m.Efforts = append(m.Efforts, e)

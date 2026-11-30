@@ -115,7 +115,9 @@ func (r *Runtime) dossierBudget(promptTokens provTokens, fresh bool) int {
 // and the reply ceiling of those calls: the configured model's, the one a
 // runtime setting picked, or a fallback's once the route has moved to it.
 // A route that sets no window takes the one the catalog or the project's
-// live list gives its model (config.KnownContext). Loop goroutine only.
+// live list gives its model (config.KnownContext). When the provider itself
+// has refused a prompt and stated a smaller window for the route in use
+// (learnWindow), that window governs. Loop goroutine only.
 func (r *Runtime) window() (tokens, reply provTokens) {
 	tokens, reply = provTokens(r.cfg.Model.ContextTokens), provTokens(r.cfg.Model.MaxTokens)
 	if m := r.models[event.ActorEagent]; m != nil && m.client != nil {
@@ -130,19 +132,45 @@ func (r *Runtime) window() (tokens, reply provTokens) {
 	if tokens <= 0 {
 		tokens = 200_000
 	}
+	if r.learnedWindowOn == r.routeKey() && r.learnedWindow > 0 && r.learnedWindow < tokens {
+		tokens = r.learnedWindow
+	}
 	return tokens, reply
+}
+
+// learnWindow records a smaller context window that ep's provider reported in
+// an overflow refusal, so dossier sizing and rollover thresholds adapt to the
+// server's real limit instead of a stale or overstated configuration. Loop
+// goroutine only.
+func (r *Runtime) learnWindow(ep llm.Endpoint, w provTokens) {
+	if w <= 0 {
+		return
+	}
+	key := endpointKey(ep)
+	if key != r.routeKey() {
+		return
+	}
+	cur, _ := r.window()
+	if w >= cur {
+		return
+	}
+	r.learnedWindow, r.learnedWindowOn = w, key
+	r.ui.Log("eagent: %s reports a %d-token context window (configured as %d); using %d for restarts", ep.Model, w, cur, w)
 }
 
 // rolloverTokens is the prompt size at which the conversation restarts from
 // a dossier: the number the configuration fixes, or by default half the
 // window of the model in use (config.AutoRollover), so it moves with the
-// model. Loop goroutine only.
+// model. A configured number that does not fit inside what this model's
+// window can take as input falls back to the automatic restart size for the
+// window, so the conversation still restarts before overflowing it. Loop
+// goroutine only.
 func (r *Runtime) rolloverTokens() provTokens {
-	if n := r.cfg.RolloverTokens; n > 0 {
-		return provTokens(n)
-	}
 	window, reply := r.window()
-	_, est := r.inputRoom()
+	input, est := r.inputRoom()
+	if n := provTokens(r.cfg.RolloverTokens); n > 0 && n < input {
+		return n
+	}
 	fixed := unscaled[provTokens](est) // an ordinary route takes the ratio as 1: its restart size is half a large window, and the opening is a small part of it
 	if _, small := r.room(); small {
 		fixed = r.provider(est)

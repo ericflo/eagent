@@ -21,6 +21,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -676,14 +678,64 @@ func (e *APIError) ContextOverflow() bool {
 		return strings.Contains(b, "request_too_large")
 	}
 	return strings.Contains(b, "context_length") || strings.Contains(b, "context length") ||
+		strings.Contains(b, "context_window_exceeded") ||
+		((strings.Contains(b, "context window") || strings.Contains(b, "context_window")) &&
+			(strings.Contains(b, "exceed") || strings.Contains(b, "too long") || strings.Contains(b, "too large") ||
+				strings.Contains(b, "no room") || strings.Contains(b, "limit") || strings.Contains(b, "maximum"))) ||
 		strings.Contains(b, "maximum context") || strings.Contains(b, "too many tokens") ||
-		strings.Contains(b, "prompt is too long") || strings.Contains(b, "exceeds the limit") ||
+		strings.Contains(b, "prompt is too long") || strings.Contains(b, "prompt too long") ||
+		strings.Contains(b, "input is too long") || strings.Contains(b, "input too long") ||
+		strings.Contains(b, "exceeds the limit") ||
 		strings.Contains(b, "input tokens exceed") ||
+		(strings.Contains(b, "input token count") && strings.Contains(b, "exceed")) ||
 		// Anthropic: "input length and `max_tokens` exceed context limit".
 		strings.Contains(b, "exceed context limit") ||
 		// llama-server: "request (N tokens) exceeds the available context
 		// size (M tokens)", type exceed_context_size_error.
-		strings.Contains(b, "exceeds the available context size") || strings.Contains(b, "exceed_context_size_error")
+		(strings.Contains(b, "context size") && strings.Contains(b, "exceed")) ||
+		strings.Contains(b, "exceed_context_size_error") ||
+		// vLLM / SGLang: "longer than the maximum model length" / "max_model_len".
+		strings.Contains(b, "maximum model length") ||
+		(strings.Contains(b, "max_model_len") && (strings.Contains(b, "exceed") || strings.Contains(b, "longer") || strings.Contains(b, "greater")))
+}
+
+// contextWindowPatterns extract the model's context window from a provider's
+// overflow refusal, ordered from most specific to most general.
+var contextWindowPatterns = []*regexp.Regexp{
+	// ModelRelay / worker-proxy: "leaves no room to answer in the context (262144)".
+	regexp.MustCompile(`in the context \((\d[\d,]*)(?:\s*tokens?)?\)`),
+	// OpenAI / Together / Fireworks / OpenRouter / vLLM: "maximum context length is 131072 tokens".
+	regexp.MustCompile(`maximum context length(?:\s+is|\s+of|:)?\s*\(?(\d[\d,]*)`),
+	// Generic: "context window is 16384 tokens", "context window limit of 128000", "context window (262144)".
+	regexp.MustCompile(`context window(?:\s+is|\s+of|\s+limit(?:\s+is|\s+of)?|:)?\s*\(?(\d[\d,]*)`),
+	// llama-server: "exceeds the available context size (262144 tokens)".
+	regexp.MustCompile(`context size(?:\s+is|\s+of|:)?\s*\(?(\d[\d,]*)`),
+	// vLLM / SGLang: "maximum model length of 262144", "max_model_len (131072)".
+	regexp.MustCompile(`(?:maximum model length|max_model_len)(?:\s+is|\s+of|:)?\s*\(?(\d[\d,]*)`),
+	// Gemini: "exceeds the maximum number of tokens allowed (262144)".
+	regexp.MustCompile(`maximum number of tokens(?:\s+allowed)?(?:\s+is|\s+of|:)?\s*\(?(\d[\d,]*)`),
+	// Anthropic: "210000 tokens > 200000 maximum", "188240 + 21333 > 200000".
+	regexp.MustCompile(`>\s*(\d[\d,]*)\b`),
+}
+
+// ContextWindow returns the model's context window in tokens when an overflow
+// refusal states it, or 0 when it does not.
+func (e *APIError) ContextWindow() int {
+	if e == nil || e.Status == 413 || !e.ContextOverflow() {
+		return 0
+	}
+	b := strings.ToLower(e.Body)
+	for _, re := range contextWindowPatterns {
+		m := re.FindStringSubmatch(b)
+		if len(m) < 2 {
+			continue
+		}
+		n, err := strconv.Atoi(strings.ReplaceAll(m[1], ",", ""))
+		if err == nil && n >= 1024 && n <= 100_000_000 {
+			return n
+		}
+	}
+	return 0
 }
 
 // streamError builds the error for a failure reported inside a stream,
@@ -744,13 +796,15 @@ var streamStatus = map[string]int{
 	"api_error":             500,
 	"timeout_error":         504,
 	"overloaded_error":      529,
-	// OpenAI error codes.
-	"context_length_exceeded": 400,
-	"invalid_prompt":          400,
-	"model_not_found":         404,
-	"insufficient_quota":      429,
-	"rate_limit_exceeded":     429,
-	"server_error":            500,
+	// OpenAI and compatible server error codes.
+	"context_length_exceeded":   400,
+	"context_window_exceeded":   400,
+	"exceed_context_size_error": 400,
+	"invalid_prompt":            400,
+	"model_not_found":           404,
+	"insufficient_quota":        429,
+	"rate_limit_exceeded":       429,
+	"server_error":              500,
 }
 
 // ErrIdle is returned when a stream stalls.

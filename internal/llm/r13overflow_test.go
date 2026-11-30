@@ -29,6 +29,7 @@ func TestR13AnOverflowIsNotAPictureRefusal(t *testing.T) {
 	}{
 		{"vision model, prompt too long", 400, `{"error":{"message":"This model's maximum context length is 131072 tokens. However, you requested 140000 tokens. (model Llama-3.2-90B-Vision-Instruct)"}}`},
 		{"overflow worded like a picture fault", 400, `{"error":{"code":"context_length_exceeded","message":"Your input exceeds the context window of this model, including image tokens."}}`},
+		{"context window overflow mentioning image tokens without code", 400, `{"error":{"type":"invalid_request_error","message":"request exceeds the context window: prompt (262450 tokens including image tokens) leaves no room to answer in the context (262144); requests are never truncated"}}`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			img := filepath.Join(t.TempDir(), "a.png")

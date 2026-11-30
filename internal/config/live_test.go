@@ -291,3 +291,42 @@ func TestLivePriceTreatsNegativeAsUnknown(t *testing.T) {
 		t.Fatal("router price -1 read as a price")
 	}
 }
+
+func TestParseLiveModelsReadsContextWindowMetaNCtxAndReasoningEfforts(t *testing.T) {
+	pr := Provider{ID: "modelrelay", BaseURL: "https://api.modelrelay.io/v1", Protocol: "openai-chat", Custom: true}
+	body := []byte(`{
+		"object": "list",
+		"data": [
+			{
+				"id": "inkling-2-mini",
+				"object": "model",
+				"owned_by": "worker-proxy",
+				"context_window": 262144,
+				"max_output_tokens": 262136,
+				"meta": {"n_ctx": 262144},
+				"architecture": {"input_modalities": ["text", "image"]},
+				"supported_reasoning_efforts": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+			},
+			{
+				"id": "meta-nctx-only",
+				"object": "model",
+				"meta": {"n_ctx": 131072, "n_ctx_train": 1048576}
+			}
+		]
+	}`)
+	ms, err := parseLiveModels(pr, body)
+	if err != nil {
+		t.Fatalf("parseLiveModels: %v", err)
+	}
+	if len(ms) != 2 {
+		t.Fatalf("got %d models, want 2", len(ms))
+	}
+	m0 := ms[0]
+	if m0.Context != 262144 || m0.MaxOutput != 262136 || !m0.Vision || len(m0.Efforts) != 7 {
+		t.Fatalf("inkling-2-mini = %+v, want context=262144 max_output=262136 vision=true 7 efforts", m0)
+	}
+	m1 := ms[1]
+	if m1.Context != 131072 {
+		t.Fatalf("meta-nctx-only context = %d, want meta.n_ctx 131072 over meta.n_ctx_train", m1.Context)
+	}
+}

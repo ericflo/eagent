@@ -351,4 +351,5 @@ func (r *Runtime) newModel() {
 	t.overflowed, t.futileLogged = false, false
 	r.closings++
 	r.tokenScale = 0
+	r.learnedWindow, r.learnedWindowOn = 0, ""
 }

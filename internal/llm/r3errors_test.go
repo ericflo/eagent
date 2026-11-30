@@ -59,6 +59,12 @@ func TestMidStreamErrorsKeepTheProvidersStatus(t *testing.T) {
 		{"chat overflow with a string code", ProtocolChat, []string{
 			`{"error":{"code":"context_length_exceeded","message":"Input is longer than this model takes."}}`,
 		}, want{overflow: true}},
+		{"chat overflow with context_window_exceeded code", ProtocolChat, []string{
+			`{"error":{"code":"context_window_exceeded","message":"Request exceeds the context window."}}`,
+		}, want{overflow: true}},
+		{"chat overflow with exceed_context_size_error code", ProtocolChat, []string{
+			`{"error":{"type":"exceed_context_size_error","message":"request (300000 tokens) exceeds the available context size (262144 tokens)"}}`,
+		}, want{overflow: true}},
 		{"chat out of credits", ProtocolChat, []string{
 			`{"error":{"code":402,"message":"This request requires more credits, or fewer max_tokens."}}`,
 		}, want{unroutable: true}},
@@ -129,14 +135,27 @@ func TestMidStreamRateLimitsAre429(t *testing.T) {
 // The providers' own wordings for a prompt over the context window and for
 // an account out of credits, and errors that only look like them.
 func TestOverflowAndQuotaWordings(t *testing.T) {
-	overflow := []APIError{
-		{Status: 400, Body: `{"type":"error","error":{"type":"invalid_request_error","message":"input length and ` + "`max_tokens`" + ` exceed context limit: 188240 + 21333 > 200000, decrease input length or ` + "`max_tokens`" + ` and try again"}}`},
-		{Status: 413, Body: `{"type":"error","error":{"type":"request_too_large","message":"Request exceeds the maximum allowed number of bytes."}}`},
-		{Status: 400, Body: `{"error":{"message":"prompt is too long: 1048577 tokens > 1048576 maximum","type":"invalid_request_error"}}`},
+	overflow := []struct {
+		err        APIError
+		wantWindow int
+	}{
+		{APIError{Status: 400, Body: `{"type":"error","error":{"type":"invalid_request_error","message":"input length and ` + "`max_tokens`" + ` exceed context limit: 188240 + 21333 > 200000, decrease input length or ` + "`max_tokens`" + ` and try again"}}`}, 200000},
+		{APIError{Status: 413, Body: `{"type":"error","error":{"type":"request_too_large","message":"Request exceeds the maximum allowed number of bytes."}}`}, 0},
+		{APIError{Status: 400, Body: `{"error":{"message":"prompt is too long: 1048577 tokens > 1048576 maximum","type":"invalid_request_error"}}`}, 1048576},
+		{APIError{Status: 400, Body: `{"error":{"type":"invalid_request_error","message":"request exceeds the context window: prompt (262450 tokens) leaves no room to answer in the context (262144); requests are never truncated"}}`}, 262144},
+		{APIError{Status: 400, Body: `{"error":{"type":"invalid_request_error","message":"Your input exceeds the context window of this model."}}`}, 0},
+		{APIError{Status: 400, Body: `{"error":{"message":"This model's maximum context length is 131072 tokens. However, you requested 140000 tokens."}}`}, 131072},
+		{APIError{Status: 400, Body: `{"error":{"type":"exceed_context_size_error","message":"request (300000 tokens) exceeds the available context size (262144 tokens)"}}`}, 262144},
+		{APIError{Status: 400, Body: `{"error":{"message":"The decoder prompt (length 300000) is longer than the maximum model length of 262144."}}`}, 262144},
+		{APIError{Status: 400, Body: `{"error":{"message":"The input token count (300000) exceeds the maximum number of tokens allowed (262144)."}}`}, 262144},
+		{APIError{Status: 400, Body: `{"error":{"message":"Input is too long for requested model."}}`}, 0},
 	}
-	for _, e := range overflow {
-		if !e.ContextOverflow() {
-			t.Errorf("not taken for an overflow: %s", e.Body)
+	for _, tc := range overflow {
+		if !tc.err.ContextOverflow() {
+			t.Errorf("not taken for an overflow: %s", tc.err.Body)
+		}
+		if got := tc.err.ContextWindow(); got != tc.wantWindow {
+			t.Errorf("ContextWindow(%s) = %d, want %d", tc.err.Body, got, tc.wantWindow)
 		}
 	}
 	notOverflow := []APIError{
@@ -148,6 +167,9 @@ func TestOverflowAndQuotaWordings(t *testing.T) {
 	for _, e := range notOverflow {
 		if e.ContextOverflow() {
 			t.Errorf("taken for an overflow: %s", e.Body)
+		}
+		if got := e.ContextWindow(); got != 0 {
+			t.Errorf("non-overflow reported ContextWindow=%d: %s", got, e.Body)
 		}
 	}
 	quota := []APIError{
