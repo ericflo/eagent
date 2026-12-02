@@ -131,3 +131,59 @@ func TestSnapshotRefusesEscapingAsset(t *testing.T) {
 		t.Fatal("symlink asset accepted")
 	}
 }
+
+func TestSnapshotSkipsEmptyAndUncommittedSubsessionFiles(t *testing.T) {
+	project := t.TempDir()
+	base := time.UnixMilli(1788800000000)
+	session, err := store.Create(store.Root(project), base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	if _, err := session.Append(event.New(event.SessionStart, event.ActorHarness, event.SessionStartData{})); err != nil {
+		t.Fatal(err)
+	}
+	pendingName, err := session.CreateSubsession(base.Add(time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	uncommittedName := store.NewID(base.Add(2*time.Second)) + ".jsonl"
+	if err := os.WriteFile(filepath.Join(session.Path, uncommittedName), []byte(`{"seq":999`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(session.Path, "outputs"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(session.Path, "outputs", "empty.jsonl"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	exported, err := Snapshot(context.Background(), project, session.ID, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer exported.Close()
+
+	if _, err := Verify(context.Background(), exported.Dir); err != nil {
+		t.Fatalf("Verify failed: %v", err)
+	}
+	for _, skipped := range []string{"sessions/" + pendingName, "sessions/" + uncommittedName} {
+		if _, found := exported.Manifest.Find(skipped); found {
+			t.Fatalf("empty or uncommitted subsession %s was archived", skipped)
+		}
+		if _, err := os.Stat(filepath.Join(exported.Dir, filepath.FromSlash(skipped))); !os.IsNotExist(err) {
+			t.Fatalf("staged file %s was left behind: %v", skipped, err)
+		}
+	}
+	if exported.Detail.Subsessions != 1 {
+		t.Fatalf("Subsessions = %d, want 1", exported.Detail.Subsessions)
+	}
+	logs, _ := exported.Manifest.Dataset["files"].([]string)
+	if len(logs) != 1 || logs[0] != "sessions/"+session.Current() {
+		t.Fatalf("dataset files = %v, want only %s", logs, "sessions/"+session.Current())
+	}
+	asset, ok := exported.Manifest.Find("outputs/empty.jsonl")
+	if !ok || asset.Role != "asset" || asset.Size != 0 {
+		t.Fatalf("empty output asset = (%+v, %v), want 0-byte asset", asset, ok)
+	}
+}

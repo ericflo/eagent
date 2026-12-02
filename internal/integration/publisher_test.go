@@ -448,3 +448,124 @@ func TestUnchangedPublicationAsksTheServiceNothing(t *testing.T) {
 		t.Fatalf("an unchanged session made %d requests", f.calls)
 	}
 }
+
+func TestPublisherIgnoresPendingEmptySubsessionAcrossRollover(t *testing.T) {
+	f, project, session := newPublicationFixture(t)
+	if _, err := Publish(context.Background(), project, session.ID, "test", true); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate startDossier creating a 0-byte placeholder subsession file before
+	// the dossier pass finishes.
+	pendingName, err := session.CreateSubsession(time.Now().Add(time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	f.calls = 0
+	f.mu.Unlock()
+	if _, err := Publish(context.Background(), project, session.ID, "test", false); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	callsDuringPending := f.calls
+	f.mu.Unlock()
+	if callsDuringPending != 0 {
+		t.Fatalf("0-byte pending subsession triggered %d requests", callsDuringPending)
+	}
+	// Even a forced publish while the 0-byte placeholder exists must not pin it
+	// in the published manifest.
+	if _, err := Publish(context.Background(), project, session.ID, "test", true); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	_, hasPending := f.head.Revision.Manifest.Find("sessions/" + pendingName)
+	f.mu.Unlock()
+	if hasPending {
+		t.Fatalf("0-byte pending subsession %s was published", pendingName)
+	}
+	// Simulate finishDossier -> openSubsession replacing the pending file
+	// (dropping pendingName) and writing events to the real successor.
+	nextName, err := session.CreateSubsession(time.Now().Add(2 * time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := session.OpenSubsession(nextName); err != nil {
+		t.Fatal(err)
+	}
+	appendPublicationEvent(t, session, "after rollover")
+	if _, err := Publish(context.Background(), project, session.ID, "test", false); err != nil {
+		t.Fatalf("publish after dropping pending subsession failed: %v", err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, ok := f.head.Revision.Manifest.Find("sessions/" + nextName); !ok {
+		t.Fatalf("real successor subsession %s was not published", nextName)
+	}
+}
+
+func TestPublisherHealsPreviouslyPublishedZeroByteSourceFile(t *testing.T) {
+	f, project, session := newPublicationFixture(t)
+	if _, err := Publish(context.Background(), project, session.ID, "test", true); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate an older eagent having published a 0-byte placeholder subsession
+	// file that was later removed locally.
+	phantom := "sessions/9999999999999.jsonl"
+	phantomFile := artifact.File{
+		Path:        phantom,
+		Role:        "source",
+		ContentType: "application/x-ndjson",
+		Size:        0,
+		SHA256:      artifact.Digest(nil),
+	}
+	f.mu.Lock()
+	f.head.Revision.Manifest.Files = append(f.head.Revision.Manifest.Files, phantomFile)
+	headManifest := f.head.Revision.Manifest
+	f.mu.Unlock()
+	rec := publicationRecord(t, project, session.ID)
+	rec.Manifest = headManifest
+	rec.Fingerprint = fingerprint(headManifest)
+	rec.Signature = "stale-signature-including-phantom"
+	if err := writeJSONAtomic(filepath.Join(stateDir(project), session.ID, "publication.json"), rec); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := Publish(context.Background(), project, session.ID, "test", false); err != nil {
+		t.Fatalf("failed to self-heal missing 0-byte published source: %v", err)
+	}
+	f.mu.Lock()
+	_, stillHasPhantom := f.head.Revision.Manifest.Find(phantom)
+	f.calls = 0
+	f.mu.Unlock()
+	if stillHasPhantom {
+		t.Fatalf("healed revision still contains 0-byte placeholder %s", phantom)
+	}
+	if _, err := Publish(context.Background(), project, session.ID, "test", false); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	afterHealCalls := f.calls
+	f.mu.Unlock()
+	if afterHealCalls != 0 {
+		t.Fatalf("healed unchanged session made %d requests", afterHealCalls)
+	}
+
+	// Removing a non-empty published source file must still conflict.
+	nextName, err := session.CreateSubsession(time.Now().Add(time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := session.OpenSubsession(nextName); err != nil {
+		t.Fatal(err)
+	}
+	appendPublicationEvent(t, session, "committed record")
+	if _, err := Publish(context.Background(), project, session.ID, "test", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(session.Path, nextName)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Publish(context.Background(), project, session.ID, "test", false); !errors.Is(err, ErrPublicationConflict) {
+		t.Fatalf("missing non-empty source did not conflict: %v", err)
+	}
+}

@@ -547,12 +547,17 @@ func sessionSignature(project string, info store.Info, version string, shared ma
 			}
 			return nil
 		}
-		if filepath.Ext(rel) != ".jsonl" && !strings.HasPrefix(rel, "outputs"+string(filepath.Separator)) && !strings.HasPrefix(rel, "attachments"+string(filepath.Separator)) {
+		isSubsession := filepath.Dir(rel) == "." && filepath.Ext(rel) == ".jsonl"
+		isAsset := strings.HasPrefix(rel, "outputs"+string(filepath.Separator)) || strings.HasPrefix(rel, "attachments"+string(filepath.Separator))
+		if !isSubsession && !isAsset {
 			return nil
 		}
 		stat, err := d.Info()
 		if err != nil {
 			return err
+		}
+		if isSubsession && stat.Size() == 0 {
+			return nil
 		}
 		files[rel] = []any{stat.Size(), stat.ModTime().UnixNano()}
 		return nil

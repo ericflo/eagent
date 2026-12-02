@@ -79,7 +79,10 @@ func requireSourceExtension(ctx context.Context, directory string, next, previou
 	}
 	defer root.Close()
 	for _, old := range previous.Files {
-		if old.Role != "source" {
+		if old.Role != "source" || old.Size == 0 {
+			// A 0-byte source file contains no committed records (previous.Validate
+			// already verified its digest is the empty hash), such as a pending
+			// rollover file captured before it was dropped.
 			continue
 		}
 		if err := ctx.Err(); err != nil {

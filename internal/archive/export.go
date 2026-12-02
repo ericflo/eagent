@@ -100,6 +100,12 @@ func SnapshotIn(ctx context.Context, project, ref, version, parent string) (*Exp
 			f.Close()
 			return nil, fmt.Errorf("session file exceeds archive limit")
 		}
+		if stat.Size() == 0 {
+			// Pending subsession files created before rollover (CreateSubsession)
+			// hold no records and may be removed before anything is written.
+			f.Close()
+			continue
+		}
 		var committed int64
 		line := 0
 		err = out.add(name, "source", "application/x-ndjson", func(dst io.Writer) error {
@@ -133,6 +139,13 @@ func SnapshotIn(ctx context.Context, project, ref, version, parent string) (*Exp
 		f.Close()
 		if err != nil {
 			return nil, err
+		}
+		if committed == 0 {
+			// A new subsession file whose first line is not yet newline-terminated
+			// has no committed records; omit it rather than pinning a 0-byte source.
+			out.Manifest.Files = out.Manifest.Files[:len(out.Manifest.Files)-1]
+			_ = os.Remove(filepath.Join(out.Dir, filepath.FromSlash(name)))
+			continue
 		}
 		logs = append(logs, name)
 		sourceBytes += committed
