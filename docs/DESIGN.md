@@ -138,6 +138,11 @@ The thread's title and summary are kept by `summary.go`. By default the loop doe
 
 A failed call is retried at once, then after a minute, 5, 15 and 30 minutes, then hourly. After the second failure the harness tells the user in its own words that it cannot reach its model and that their messages still go straight to the agent. A model that cannot be reached at the network level is waited for inside the call, and the user is told the same once it has been out 45 seconds. What asked for the look is still owed one when the model comes back, and a message from the user retries at once. A route with a `fallback` switches to it when the primary is unroutable (bad key, no access, no credits).
 
+No one message can stall the session for good:
+
+- **Pictures.** The conversation keeps every picture the model looked at, but a request carries only the newest: at most 20, and at most 12 MB of them encoded. Each older one is replaced by a note with its file's path, and `view_image` on it shows it again. Requests with pictures that fail twice in a row (a server error, a request too large, an answer that never comes, a refusal that is not about the conversation's length or the route) halve what the client sends from then on, down to the text alone. An outage, a rate limit or a bad key costs no picture.
+- **The conversation.** When three looks in a row fail on a conversation that has had calls go through, with an error a different conversation might not meet (not the route, a rate limit or a prompt too long, which have their own ways), it is restarted from a dossier written from the files, carrying nothing whole: whatever in it fails every call is left in the record, where the dossier points to it. If the model cannot write that dossier either, the provider is the likelier fault: the conversation is kept as it is and tried again after its wait.
+
 ## Agents
 
 Everything that differs between agents is behind one interface (`relay.Agent` in `internal/relay/agents.go`): how to start and resume it, where its transcript is and how to parse it, which startup dialogs to answer, which models and efforts it takes. Adding an agent is one file that implements the interface and registers itself, plus a line in the built-in profiles. `claude.go`, `codex.go`, `antigravity.go` and `pi.go` are the four that ship.

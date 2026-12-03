@@ -149,9 +149,13 @@ type turnState struct {
 	// The dossier (dossier.go): how many calls this subsession has made and
 	// how long its first prompt was, whether the provider refused a prompt
 	// as too long, and when rotating the files last failed.
-	subCalls        int
-	firstPrompt     provTokens
-	overflowed      bool
+	subCalls    int
+	firstPrompt provTokens
+	overflowed  bool
+	// stuck: the model kept failing on this conversation (stuckRestart),
+	// and the next thing the loop does is restart it from a dossier
+	// written from the files. Kept only if that pass writes one.
+	stuck           bool
 	futileLogged    bool
 	rereadTold      bool // the user was told what they wrote waits on this dossier pass
 	dossierFailedAt time.Time
@@ -455,7 +459,7 @@ func (r *Runtime) maybeTurn() {
 // picked up (adopt), or its last restart was left without a dossier
 // (Unfinished). Loop goroutine.
 func (r *Runtime) restartAtQuiet() bool {
-	return r.needsDossier() && (r.turns.overflowed || r.turns.adopt || r.st.Unfinished() || !r.endsAtQuiet())
+	return r.needsDossier() && (r.turns.overflowed || r.turns.stuck || r.turns.adopt || r.st.Unfinished() || !r.endsAtQuiet())
 }
 
 // ---- a message for eagent is answered -------------------------------------
@@ -1427,6 +1431,15 @@ func (r *Runtime) turnFailed(err error, shown int64, answered bool, w wake) endP
 		t.retryTime.Stop()
 	}
 	t.retryTime = time.AfterFunc(wait, func() { r.post(func() {}) })
+	if !p.ends && r.stuckRestart(err) {
+		// The way forward when the conversation itself may be what
+		// fails: a new one, opened by a dossier written from the record,
+		// is tried at once. If the model cannot write even that, the
+		// conversation stays as it is and is tried again after the wait
+		// (finishDossier).
+		t.stuck, t.retryAt = true, time.Time{}
+		r.ui.Log("eagent: %d looks in a row failed on this conversation; restarting it from a dossier written from the record", t.failures)
+	}
 	if t.failures >= 2 && !t.failTold {
 		// The user's messages still reach the agent; they should know why
 		// nobody is telling them what it does.
@@ -1463,6 +1476,36 @@ func (r *Runtime) turnFailed(err error, shown int64, answered bool, w wake) endP
 		r.recordMessage(r.unreachableNotice(err))
 	}
 	return p
+}
+
+// stuckLooks is how many looks in a row may fail on one conversation, the
+// provider answering each with an error, before the conversation is
+// restarted from a dossier written from the record (stuckRestart).
+const stuckLooks = 3
+
+// stuckRestart reports that the conversation should be restarted because
+// the model keeps failing on it: stuckLooks looks in a row failed with an
+// error that a different conversation might not meet. A conversation
+// carries whatever went into it, and one message in it (a request too
+// large for a gateway, content a provider chokes on, a reply it will not
+// take back) can fail every call after it the same way, which waiting
+// does not fix and nothing else would change. Restarting leaves it in the
+// record, where the briefing points to it. Not for an error about the
+// route (a key, credits, a model it does not have: the fallback routes),
+// a rate limit, or a prompt too long (the overflow restart); not for a
+// conversation none of whose calls has gone through, which a restart
+// would only open again on the same model (the provider is what fails);
+// and not while no restart can be made (noRestartNow). Loop goroutine.
+func (r *Runtime) stuckRestart(err error) bool {
+	t := &r.turns
+	if t.failures < stuckLooks || t.subCalls == 0 || t.stuck || t.adopt || r.st.Unfinished() || r.noRestartNow() {
+		return false
+	}
+	var ae *llm.APIError
+	if errors.As(err, &ae) {
+		return !ae.Unroutable() && !ae.QuotaExhausted() && !ae.ContextOverflow() && ae.Status != 429
+	}
+	return errors.Is(err, llm.ErrIdle) || errors.Is(err, llm.ErrTruncatedStream) || errors.Is(err, context.DeadlineExceeded)
 }
 
 // refusedWhileClosing reports that a call was refused (a 4xx that is not

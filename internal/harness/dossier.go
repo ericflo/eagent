@@ -372,6 +372,9 @@ func (r *Runtime) needsDossier() bool {
 	if t.adopt {
 		return true // a session of the three-actor design: see resume.go
 	}
+	if t.stuck {
+		return true // the model keeps failing on it (stuckRestart)
+	}
 	if r.st.Unfinished() {
 		// The last run stopped in the middle of a restart: the new file was
 		// begun and its dossier never written. That restart is finished
@@ -954,7 +957,7 @@ func (r *Runtime) startDossier() {
 		// conversation being replaced is as long as when it was closed.
 		job.tokens = max(job.tokens, r.closedTokens())
 	}
-	if _, due := r.dueWake(); due && t.seen < job.covers && r.unseenBytes() <= r.carryBytes() && !r.refusedFirst() {
+	if _, due := r.dueWake(); due && t.seen < job.covers && r.unseenBytes() <= r.carryBytes() && !r.refusedFirst() && !t.stuck {
 		// Something arrived that no look has taken in yet: the message
 		// or the turn end that set this restart off. The briefing does
 		// not stand in for it. The new conversation shows it whole, with
@@ -964,7 +967,9 @@ func (r *Runtime) startDossier() {
 		// the restart, and the facts list it with its places. Nor when
 		// the conversation being replaced was itself begun by a restart
 		// and refused on its first call: what that restart carried did
-		// not fit, and carrying it again would only be refused again.)
+		// not fit, and carrying it again would only be refused again.
+		// Nor when the model kept failing on the conversation: what
+		// failed it may be what arrived last.)
 		job.covers, job.carry = t.seen, true
 	}
 	switch {
@@ -974,6 +979,11 @@ func (r *Runtime) startDossier() {
 		// writes from the files, as a writer with no memory would.
 		r.dossierFromFiles(&job, "")
 		r.ui.Log("this session was written by an earlier eagent; writing a dossier from its record to continue from")
+	case t.stuck:
+		// The model kept failing on the conversation, so it cannot be
+		// the prompt either.
+		r.dossierFromFiles(&job, dossierStuck)
+		r.ui.Log("the model kept failing on the conversation; restarting it from a dossier")
 	case t.overflowed:
 		// The provider refused the conversation as too long, so it cannot
 		// be the prompt. The model works from the files instead.
@@ -1218,6 +1228,10 @@ func (r *Runtime) tellStillFull() {
 // dossierRefused is why a pass is written from the files after the
 // provider would not take the conversation.
 const dossierRefused = "the model refused the conversation as too long"
+
+// dossierStuck is why a pass is written from the files after the model
+// kept failing on the conversation (stuckRestart).
+const dossierStuck = "the model kept failing on the conversation"
 
 // dossierFromFiles makes a pass one that is written from the files alone,
 // with why (the conversation cannot be the prompt). The model starts from
@@ -1626,6 +1640,21 @@ func (r *Runtime) finishDossier(job dossierJob, res dossierResult) {
 	if r.ending {
 		return
 	}
+	if t.stuck && !res.ok {
+		// The model wrote nothing from the files either: what fails is
+		// more likely the provider than the conversation, which is kept
+		// as it is rather than traded for the harness's briefing. It is
+		// tried again after the wait its failures earned, and restarted
+		// again no sooner than dossierRetry if it still fails.
+		wait := errorRetryDelays[min(max(t.failures, 1), len(errorRetryDelays))-1]
+		t.stuck, t.dossierFailedAt, t.retryAt = false, time.Now(), time.Now().Add(wait)
+		if t.retryTime != nil {
+			t.retryTime.Stop()
+		}
+		t.retryTime = time.AfterFunc(wait, func() { r.post(func() {}) })
+		r.ui.Log("dossier: no briefing was written; the conversation continues as it is for now")
+		return
+	}
 	by, text := "eagent", res.text
 	switch {
 	case !res.ok && job.adopt:
@@ -1670,7 +1699,7 @@ func (r *Runtime) finishDossier(job dossierJob, res dossierResult) {
 		d.Restart.Retried, d.Restart.Rescues = job.retry, job.rescues
 	}
 	r.append(event.New(event.Dossier, event.ActorHarness, d))
-	t.promptTokens, t.firstPrompt, t.subCalls, t.overflowed, t.adopt = 0, 0, 0, false, false
+	t.promptTokens, t.firstPrompt, t.subCalls, t.overflowed, t.adopt, t.stuck = 0, 0, 0, false, false, false
 	// A new conversation: if this one turns out too long from its first
 	// call as well, the user is told again.
 	t.futileLogged = false

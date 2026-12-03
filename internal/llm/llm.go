@@ -128,6 +128,108 @@ type Image struct {
 // maxInlineImage caps what is inlined into a request.
 const maxInlineImage = 10 << 20
 
+// A request carries at most maxRequestImages pictures, of at most
+// maxRequestImageBytes between them once base64-encoded: the newest ones.
+// The conversation keeps every picture it was shown, and every call sends
+// them all again, so a session that looks at screenshots would otherwise
+// grow its requests past what a provider or gateway takes (a 413, or a 5xx
+// after the gateway's own retries) and then make no call at all. An older
+// picture is left out with a note that names its file (budgetImages).
+// Twenty is also where Anthropic starts refusing pictures over 2000 pixels
+// a side, and Bedrock refuses any more.
+const (
+	maxRequestImages     = 20
+	maxRequestImageBytes = 12 << 20
+)
+
+// minImageBudget is the smallest budget a lowered one keeps
+// (imageMemory.failed): below it, no picture is sent at all.
+const minImageBudget = 256 << 10
+
+// encodedSize is what the picture adds to a request, base64-encoded, or 0
+// when it is not sent at all (unreadable, empty, or over maxInlineImage:
+// the adapter leaves it out).
+func (im Image) encodedSize() int64 {
+	st, err := os.Stat(im.Path)
+	if err != nil || st.Size() == 0 || st.Size() > maxInlineImage {
+		return 0
+	}
+	return (st.Size() + 2) / 3 * 4
+}
+
+// budgetImages keeps the newest pictures of a request, at most count of
+// them and bytes between them once encoded, and puts a note in place of
+// each older one. It keeps a run from the newest back: once one picture
+// does not fit, none older than it is sent, so a picture leaves the
+// requests once, and the requests before that render the same. Unless
+// strict, the newest picture is kept whatever its size: it passed the
+// limits a picture has on its own (fitImages).
+func budgetImages(req Request, count int, bytes int64, strict bool) Request {
+	type at struct{ msg, img int }
+	var drop map[at]bool
+	n, total, full := 0, int64(0), false
+	for i := len(req.Messages) - 1; i >= 0; i-- {
+		ims := req.Messages[i].Images
+		for j := len(ims) - 1; j >= 0; j-- {
+			if ims[j].Refused {
+				continue // leaveOut put a note in its place already
+			}
+			size := ims[j].encodedSize()
+			if size == 0 {
+				continue
+			}
+			if !full && n < count && (total+size <= bytes || n == 0 && !strict) {
+				n, total = n+1, total+size
+				continue
+			}
+			full = true
+			if drop == nil {
+				drop = map[at]bool{}
+			}
+			drop[at{i, j}] = true
+		}
+	}
+	if drop == nil {
+		return req
+	}
+	out := append([]Message(nil), req.Messages...)
+	for i, m := range out {
+		var kept []Image
+		var notes []string
+		for j, im := range m.Images {
+			switch {
+			case !drop[at{i, j}]:
+				kept = append(kept, im)
+			case bytes <= 0:
+				notes = append(notes, "["+filepath.Base(im.Path)+" is left out: requests with pictures kept failing, so this model is sent the text alone for now. The file is at "+im.Path+".]")
+			default:
+				notes = append(notes, "["+filepath.Base(im.Path)+" was shown earlier and is left out of this request, which carries only the newest pictures. The file is at "+im.Path+"; look at it again to see it.]")
+			}
+		}
+		if len(notes) == 0 {
+			continue
+		}
+		m.Images = kept
+		m.Text = strings.TrimSpace(m.Text + "\n" + strings.Join(notes, "\n"))
+		out[i] = m
+	}
+	req.Messages = out
+	return req
+}
+
+// sentImageBytes is what the pictures a request carries add to it.
+func sentImageBytes(req Request) int64 {
+	var n int64
+	for _, m := range req.Messages {
+		for _, im := range m.Images {
+			if !im.Refused {
+				n += im.encodedSize()
+			}
+		}
+	}
+	return n
+}
+
 // Anthropic refuses a picture over 10 MB once base64-encoded, or over 8000
 // pixels on a side (the Messages API's vision limits). Bedrock and Google's
 // own Vertex take 5 MB; a refusal there is handled when it comes
@@ -274,6 +376,92 @@ type imageMemory struct {
 	// that left a picture out and then failed for another reason reports
 	// nothing, and the refusal must still reach the record.
 	unreported []string
+	// sent are the pictures the last request that went through carried.
+	sent map[string]bool
+	// fails counts the requests with pictures that failed in a row
+	// (pictureFailure). From the second, each lowers the budget to half
+	// of what the failed request carried, so a request that a provider
+	// keeps failing for its size gets smaller until it goes through, down
+	// to the text alone; the budget stays lowered for this client.
+	fails   int
+	lowered bool
+	budget  int64
+}
+
+// budgetFor is the most the pictures of one request may add to it, and
+// whether a failure lowered it from maxRequestImageBytes.
+func (m *imageMemory) budgetFor() (int64, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.lowered {
+		return m.budget, true
+	}
+	return maxRequestImageBytes, false
+}
+
+// failed counts a failed request that carried sent bytes of pictures, and
+// lowers the budget from the second such failure in a row. It returns the
+// new budget when it lowered it.
+func (m *imageMemory) failed(sent int64) (int64, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.fails++
+	if m.fails < 2 || sent <= 0 {
+		return 0, false
+	}
+	b := sent / 2
+	if b < minImageBudget {
+		b = 0
+	}
+	if m.lowered && b >= m.budget {
+		return 0, false
+	}
+	m.lowered, m.budget = true, b
+	return b, true
+}
+
+// wentThrough ends a run of failures and keeps what the request carried.
+func (m *imageMemory) wentThrough(paths []string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.fails = 0
+	m.sent = make(map[string]bool, len(paths))
+	for _, p := range paths {
+		m.sent[p] = true
+	}
+}
+
+// Dropped reports that a request this client got an answer to carried the
+// picture at path, and the last one did not: the budget left it out since
+// (budgetImages), so a model that looks at it again does not have it in
+// front of it. A picture no answered request has carried yet is not
+// dropped: it goes out with the next one.
+func (c *Client) Dropped(path string) bool {
+	c.images.mu.Lock()
+	defer c.images.mu.Unlock()
+	return c.images.accepted[path] && !c.images.sent[path]
+}
+
+// pictureFailure reports a failure that a request with fewer pictures
+// might not meet: a server error (a gateway's 503 after its own retries
+// is how a body too large shows up behind some), a request refused for
+// its size, a refusal that is not about the conversation's length (the
+// restart from a dossier handles that) nor about the route (a key, an
+// account, credits, a rate limit), and an answer that stalled or never
+// came. A connection never made is not one: an outage says nothing of the
+// request.
+func pictureFailure(err error) bool {
+	var ae *APIError
+	if errors.As(err, &ae) {
+		switch {
+		case ae.Status == 413 || ae.Status >= 500:
+			return !ae.QuotaExhausted()
+		case ae.Status == 400 || ae.Status == 422:
+			return !ae.ContextOverflow() && !ae.Unroutable()
+		}
+		return false
+	}
+	return errors.Is(err, ErrIdle) || errors.Is(err, ErrTruncatedStream) || errors.Is(err, context.DeadlineExceeded)
 }
 
 // report hands over the refusals not yet told to a caller.
@@ -853,6 +1041,9 @@ func (c *Client) Complete(ctx context.Context, in Request, obs *Observer) (*Resp
 		}
 		if c.rejectsImages.Load() && hasImages(req) {
 			req = withoutImages(req)
+		} else if hasImages(req) {
+			budget, lowered := c.images.budgetFor()
+			req = budgetImages(req, maxRequestImages, budget, lowered)
 		}
 		resp, err := c.once(callCtx, req, obs)
 		var ae *APIError
@@ -935,6 +1126,7 @@ func (c *Client) Complete(ctx context.Context, in Request, obs *Observer) (*Resp
 		if err == nil {
 			c.images.refuse(held)
 			c.images.accept(imagePaths(req))
+			c.images.wentThrough(imagePaths(req))
 			resp.RefusedImages = c.images.report()
 			resp.Elapsed = time.Since(start)
 			resp.Protocol = c.Endpoint.Protocol
@@ -948,6 +1140,20 @@ func (c *Client) Complete(ctx context.Context, in Request, obs *Observer) (*Resp
 		lastErr = err
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
+		}
+		if sent := sentImageBytes(req); sent > 0 && pictureFailure(err) {
+			// The pictures are most of a request that carries them, and
+			// the only part of it with no bound of its own beside the
+			// budget: one the provider keeps failing is made smaller,
+			// on this call's next attempt and on later calls, rather
+			// than sent again as it was until the session stalls.
+			if b, ok := c.images.failed(sent); ok && c.OnRetry != nil {
+				what := "sending the text alone from now on"
+				if b > 0 {
+					what = fmt.Sprintf("sending at most %.1f MB of the newest pictures from now on", float64(b)/(1<<20))
+				}
+				c.OnRetry(attempt, fmt.Errorf("requests with %.1f MB of pictures keep failing (%s); %s", float64(sent)/(1<<20), shortBody(err.Error(), 160), what), 0)
+			}
 		}
 		if errors.Is(err, context.DeadlineExceeded) && callCtx.Err() != nil {
 			// The whole call ran out its limit. One more try can help (a

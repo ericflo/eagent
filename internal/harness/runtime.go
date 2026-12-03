@@ -190,8 +190,9 @@ type Runtime struct {
 	relays relaySeats
 	timers map[string]*time.Timer // timer id -> the timer eagent set with schedule; loop-owned
 	// viewed: the pictures view_image has put in the current conversation,
-	// by path, with each file's size and time. Loop goroutine.
-	viewed          map[string]string
+	// by path, with each file's size and time and the copy the conversation
+	// shows. Loop goroutine.
+	viewed          map[string]viewedPicture
 	autopilotTimers map[string]*time.Timer // relay name -> autopilot deadline; loop-owned
 	autopilotChecks map[string]*time.Timer // relay name -> idle check while on autopilot; loop-owned
 	relayNotifyDone map[string]bool        // relay name -> buzz when its current turn ends (/notify-done)

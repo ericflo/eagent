@@ -215,11 +215,16 @@ func (r *Runtime) runTool(ctx context.Context, tc *turnCalls, c event.ToolCall) 
 
 	case tools.ViewImage:
 		// A picture already in the conversation is not put there again
-		// while the file is unchanged.
+		// while the file is unchanged, unless the requests have left it
+		// out since for their size (llm.Client.Dropped): then it is
+		// looked at again.
 		path := str("path")
 		stamp := r.imageStamp(path)
 		var again bool
-		r.sync(func() { again = stamp != "" && r.viewed[path] == stamp })
+		r.sync(func() {
+			v, ok := r.viewed[path]
+			again = ok && stamp != "" && v.stamp == stamp && !r.pictureDropped(v.copy)
+		})
 		if again {
 			return path + " is unchanged since you looked at it; the picture is in your conversation above.", false, true
 		}
@@ -229,9 +234,9 @@ func (r *Runtime) runTool(ctx context.Context, tc *turnCalls, c event.ToolCall) 
 		}
 		r.sync(func() {
 			if r.viewed == nil {
-				r.viewed = map[string]string{}
+				r.viewed = map[string]viewedPicture{}
 			}
-			r.viewed[path] = stamp
+			r.viewed[path] = viewedPicture{stamp: stamp, copy: att.Path}
 		})
 		tc.images = append(tc.images, att)
 		dims := ""

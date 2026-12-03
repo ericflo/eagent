@@ -238,10 +238,19 @@ func attachmentSummary(atts []event.Attachment) string {
 	return "📎 " + strings.Join(parts, ", ")
 }
 
-// viewImage prepares a picture for eagent's model to look at: the file must
-// be an image of a supported type, and a copy goes into the session so the
-// conversation renders the same bytes every time, whatever happens to the
-// original. Not on the loop goroutine.
+// viewedPicture is a picture view_image put in the conversation: the
+// file's stamp (imageStamp) when it was looked at, and the copy the
+// conversation shows.
+type viewedPicture struct{ stamp, copy string }
+
+// pictureDropped reports that eagent's model was shown the copy at path
+// and the last request it answered left it out for its size
+// (llm.Client.Dropped). Loop goroutine.
+func (r *Runtime) pictureDropped(path string) bool {
+	m := r.models[event.ActorEagent]
+	return m != nil && m.client != nil && m.client.Dropped(path)
+}
+
 // imageStamp identifies the file a path names by where it is, its size
 // and its time, or "" when it cannot be read.
 func (r *Runtime) imageStamp(p string) string {
@@ -256,6 +265,10 @@ func (r *Runtime) imageStamp(p string) string {
 	return fmt.Sprintf("%s|%d|%d", abs, st.Size(), st.ModTime().UnixNano())
 }
 
+// viewImage prepares a picture for eagent's model to look at: the file must
+// be an image of a supported type, and a copy goes into the session so the
+// conversation renders the same bytes every time, whatever happens to the
+// original. Not on the loop goroutine.
 func (r *Runtime) viewImage(p string) (event.Attachment, error) {
 	abs, err := r.locateFile(p)
 	if err != nil {

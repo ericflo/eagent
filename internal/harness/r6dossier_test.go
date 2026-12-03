@@ -349,8 +349,14 @@ func r6Reachable(t *testing.T, s *session, sent []event.Event) {
 // and TestALongMessageSentDuringAPassThatCarriedNothingGetsOneMoreRestart.)
 // On the 200k route the burst is of pictures, which the provider counts
 // as many tokens and the record holds as paths.
+//
+// Not on a window of a million: a request carries at most twenty pictures
+// (llm's maxRequestImages), 320,000 tokens at this provider's count, so
+// pictures can no longer put a look on it past its restart size, nor a
+// burst of them past its window. That bound is what keeps a session that
+// looks at screenshots from growing requests no provider takes.
 func r6BurstOnEveryRouteSize(t *testing.T) {
-	for _, window := range []int{128_000, 200_000, 1_000_000} {
+	for _, window := range []int{128_000, 200_000} {
 		t.Run(fmt.Sprint(window), func(t *testing.T) {
 			t.Parallel()
 			var sent []event.Event

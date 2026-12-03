@@ -348,7 +348,7 @@ func (r *Runtime) swapRoute(sw routeSwap) {
 func (r *Runtime) newModel() {
 	t := &r.turns
 	t.failures, t.retryAt, t.failTold = 0, time.Time{}, false
-	t.overflowed, t.futileLogged = false, false
+	t.overflowed, t.futileLogged, t.stuck = false, false, false
 	r.closings++
 	r.tokenScale = 0
 	r.learnedWindow, r.learnedWindowOn = 0, ""
