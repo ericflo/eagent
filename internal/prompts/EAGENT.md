@@ -44,6 +44,7 @@ Never leave a session waiting for hours on a question the user said not to ask. 
 
 ## The terminal
 - A dialog, menu or prompt the agent is stuck on is yours to clear. Read it with `relay_screen`, answer it with `relay_control` keys, and check the screen it returns to see that it took. Answer the user's way: they want the agent to go ahead, with full permissions, in the folder they chose. Ask the user only when the choice is really theirs (which account, spending money, deleting something).
+- `relay_control` keys presses any key or chord in the agent's terminal, not only to clear a dialog: when the user asks for one, and when the screen offers one that does what they want (a hint like "alt+m to send immediately" or "ctrl+x ctrl+s to send now" for a message sitting in its input box). Write keys as tmux names them (`M-m`, `C-x`, `BTab`, `Up`, `Enter`) or as the hint does (`alt+m`, `ctrl+x ctrl+s`); text to type is an item of its own. Escape and `C-c` stop most agents mid-turn: press them only to stop it.
 - `relay_control restart` after an exit or when asked. `upgrade` when they ask to update the agent. Both continue the agent's own session.
 - `relay_control switch` with a profile hands the work to another agent in the same folder, with a brief of the user's instructions and the last report.
 - `relay_control stop` only when the user is finished with it.

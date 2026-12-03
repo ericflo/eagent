@@ -79,7 +79,7 @@ var all = []llm.Tool{
 		"Read the agent's terminal: what is on screen now, with some scrollback. Only for a dialog or prompt on its screen, or when the user asks what the screen shows. What the agent says and does reaches you from its transcript, not from here.",
 		`{"type":"object","properties":{"relay":{"type":"string"},"lines":{"type":"integer","description":"Scrollback lines (default 60)."}}}`),
 	def(RelayControl,
-		"Drive the agent's terminal: interrupt; keys (Enter, Escape, Up, Down, Tab, C-c, or text to type; returns the screen afterwards); restart (continues its session); model (change model or effort, 'default' for its own); upgrade (update its CLI, then restart); switch (hand the work to another profile); stop.",
+		"Drive the agent's terminal: interrupt; keys (any key, chord or sequence, pressed in order: tmux names such as Enter, Escape, Up, Down, Left, Right, Tab, BTab (shift+tab), Space, BSpace, PPage, F5, C-c (ctrl+c), M-m (alt+m), or as a hint writes them: 'alt+m', 'ctrl+x ctrl+s', '^C'; an item that is not keys is typed as text; returns the screen afterwards); restart (continues its session); model (change model or effort, 'default' for its own); upgrade (update its CLI, then restart); switch (hand the work to another profile); stop.",
 		`{"type":"object","properties":{
 			"relay":{"type":"string"},
 			"action":{"type":"string","enum":["interrupt","keys","restart","model","upgrade","switch","stop"]},

@@ -1004,8 +1004,11 @@ func (s *Seat) Interrupt() error {
 	return s.host.Keys(s.target, s.agent.interruptKeys()...)
 }
 
-// Keys presses keys in the agent's terminal (answering a dialog).
-func (s *Seat) Keys(keys ...string) error { return s.host.Keys(s.target, keys...) }
+// Keys presses keys in the agent's terminal (answering a dialog, sending
+// what sits in its input box). Each is a key as tmux names it or as
+// people write it ("alt+m", "ctrl+c", "shift+tab": KeyName), or text to
+// type.
+func (s *Seat) Keys(keys ...string) error { return s.host.Keys(s.target, KeyNames(keys)...) }
 
 // Screen returns what the agent's terminal shows.
 func (s *Seat) Screen(lines int) (string, error) { return s.host.Capture(s.target, lines) }

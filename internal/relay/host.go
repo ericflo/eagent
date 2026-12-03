@@ -379,15 +379,9 @@ func (Screen) Paste(name, text string) error {
 	return err
 }
 
-var screenKeys = map[string]string{"Enter": "\r", "Escape": "\x1b", "Up": "\x1b[A", "Down": "\x1b[B", "Tab": "\t", "C-c": "\x03", "Space": " "}
-
 func (Screen) Keys(name string, keys ...string) error {
 	for _, k := range keys {
-		seq, ok := screenKeys[k]
-		if !ok {
-			seq = k
-		}
-		if _, err := screen(name, "stuff", seq); err != nil {
+		if _, err := screen(name, "stuff", screenKey(k)); err != nil {
 			return err
 		}
 	}

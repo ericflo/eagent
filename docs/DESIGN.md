@@ -96,7 +96,7 @@ A progress look where nothing is worth saying therefore costs a cached read of t
 | `relay_forward` | Pass the user's kept message on, as written. |
 | `relay_send` | Send the agent words of eagent's own: a nudge, an answer, missing context. |
 | `relay_screen` | Read the agent's terminal. |
-| `relay_control` | Keys for a dialog, interrupt, restart, upgrade, change model, switch agent, stop. |
+| `relay_control` | Any key, chord or sequence in the agent's terminal: a dialog, a hint such as "alt+m to send immediately" or "ctrl+x ctrl+s to send now". Keys are read as tmux names them (`Enter`, `Up`, `BTab`, `C-x`, `M-m`) or as people and hints write them (`alt+m`, `ctrl+x ctrl+s`, `^X^S`, `⌥m`); an item that is not keys is typed. Also interrupt, restart, upgrade, change model, switch agent, stop. |
 | `relay_autopilot` | Set or end a standing order. |
 | `schedule`, `cancel_schedule` | A timer that wakes eagent later with a note to itself. A session with a timer set stays alive. |
 | `view_image` | Look at a picture the agent made or the user sent. The file must be where the session works, or one an agent or the user named. |
