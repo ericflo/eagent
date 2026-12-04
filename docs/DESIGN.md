@@ -89,7 +89,7 @@ A progress look where nothing is worth saying therefore costs a cached read of t
 
 | Tool | For |
 |---|---|
-| `send_message` | Tell the user something; `important` buzzes the phone; files can be attached. |
+| `send_message` | Tell the user something; `important` buzzes the phone; any existing file on disk can be attached (up to 8 files, 10 MB each). |
 | `ask_user` | Ask the user, optionally with choices. A new question replaces an open one. |
 | `hold` | Nothing to say or do. |
 | `relay_start` | Start an agent (profile, folder, model, effort). |
@@ -99,7 +99,7 @@ A progress look where nothing is worth saying therefore costs a cached read of t
 | `relay_control` | Any key, chord or sequence in the agent's terminal: a dialog, a hint such as "alt+m to send immediately" or "ctrl+x ctrl+s to send now". Keys are read as tmux names them (`Enter`, `Up`, `BTab`, `C-x`, `M-m`) or as people and hints write them (`alt+m`, `ctrl+x ctrl+s`, `^X^S`, `⌥m`); an item that is not keys is typed. Also interrupt, restart, upgrade, change model, switch agent, stop. |
 | `relay_autopilot` | Set or end a standing order. |
 | `schedule`, `cancel_schedule` | A timer that wakes eagent later with a note to itself. A session with a timer set stays alive. |
-| `view_image` | Look at a picture the agent made or the user sent. The file must be where the session works, or one an agent or the user named. |
+| `view_image` | Look at any existing image file on disk (png, jpeg, gif, webp, up to 10 MB). |
 | `update_thread` | The thread's title and summary. |
 | `session_search`, `session_read` | Find and read lines anywhere in the session's record. One result is at most 24,000 characters; a line longer than that is read in pieces, each result saying which `offset` reads on. A search matches the text of an event's fields as a person reads it, ignoring case and treating line breaks as spaces; it does not look inside the provider's replay payload. A hit whose match the result line does not show says which `offset` (and `raw=true`, when only the JSON form has it) reads the match. |
 

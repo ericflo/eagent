@@ -2,6 +2,7 @@ package harness
 
 import (
 	"fmt"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -169,6 +170,13 @@ func (r *Runtime) tail(w wake, now time.Time) string {
 				s := fmt.Sprintf("%s finished a turn; its report is above. Tell the user what it says, and ask them what it asks or keep it going, as your instructions say.", r.turnEndWho(who))
 				if r.phone != nil {
 					s += " If this finishes what the user asked for, or stops on something only they can settle, mark your message important so their phone buzzes."
+				}
+				if r.turnEndHasImages() {
+					if r.phone != nil {
+						s += " This turn produced or referenced pictures; the folded report carries only paths as text, so do not skip send_message just because the report went out or the user just heard from you — attach the ones worth showing."
+					} else {
+						s += " This turn produced or referenced pictures; attach the ones worth showing with send_message."
+					}
 				}
 				reasons = append(reasons, s)
 			case wakeNotice:
@@ -340,6 +348,50 @@ func (r *Runtime) turnEndWho(fallback string) string {
 		}
 	}
 	return fallback
+}
+
+// turnEndHasImages reports whether any turn end still owed a look produced,
+// inspected, or referenced local image files.
+func (r *Runtime) turnEndHasImages() bool {
+	for i := len(r.st.Events) - 1; i >= 0; i-- {
+		ev := r.st.Events[i]
+		if ev.Seq <= r.turns.seen {
+			break
+		}
+		if ev.Type != event.RelayTurn {
+			continue
+		}
+		var d event.RelayTurnData
+		if ev.Decode(&d) == nil && (len(d.Images) > 0 || textMentionsLocalImage(d.Text)) {
+			return true
+		}
+	}
+	return false
+}
+
+// textMentionsLocalImage reports whether text names a local image file path
+// (ignoring http/https URLs).
+func textMentionsLocalImage(text string) bool {
+	for _, tok := range strings.Fields(text) {
+		tok = strings.Trim(tok, "\"'`()[]<>,;:!?")
+		tok = strings.TrimRight(tok, ".")
+		if i := strings.LastIndexAny(tok, "(="); i >= 0 {
+			tok = tok[i+1:]
+		}
+		tok = strings.Trim(tok, "\"'`()[]<>")
+		low := strings.ToLower(tok)
+		if strings.HasPrefix(low, "http://") || strings.HasPrefix(low, "https://") {
+			continue
+		}
+		ext := strings.ToLower(filepath.Ext(tok))
+		switch ext {
+		case ".png", ".jpg", ".jpeg", ".gif", ".webp":
+			if len(tok) > len(ext) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // userTail says what became of what the user wrote since the last look,

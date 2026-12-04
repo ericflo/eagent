@@ -23,4 +23,12 @@ func TestEagentIsToldAboutLongMessagesAndQuestionsMidTurn(t *testing.T) {
 	if strings.Contains(terminal, full) || !strings.Contains(terminal, ask) {
 		t.Errorf("a session at a terminal: told of the phone's message %v, told to ask %v", strings.Contains(terminal, full), strings.Contains(terminal, ask))
 	}
+	const textOnly = "never image attachments"
+	const foldedPaths = "the folded report carries only paths as text"
+	if !strings.Contains(phone, textOnly) || !strings.Contains(phone, foldedPaths) {
+		t.Errorf("a session on the phone is not told the folded report carries text/paths only:\n%s", phone)
+	}
+	if strings.Contains(terminal, textOnly) || strings.Contains(terminal, foldedPaths) {
+		t.Errorf("a session at a terminal should not be told about the phone's folded report")
+	}
 }

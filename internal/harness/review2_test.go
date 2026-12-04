@@ -14,6 +14,7 @@ import (
 
 	"github.com/ericflo/eagent/internal/config"
 	"github.com/ericflo/eagent/internal/event"
+	"github.com/ericflo/eagent/internal/finalechat"
 	"github.com/ericflo/eagent/internal/relay"
 	"github.com/ericflo/eagent/internal/state"
 	"github.com/ericflo/eagent/internal/tools"
@@ -479,91 +480,67 @@ func TestFullConversationWarningIsPerConversation(t *testing.T) {
 	}
 }
 
-// view_image is the one way eagent reads a file. A picture it looks at
-// goes to the model's provider and a copy is kept in the session, so it is
-// held to the rule a sent file is held to: where the session works, or
-// named by an agent or by the user. A model talked into it by something on
-// the agent's screen cannot read pictures elsewhere on the machine.
-func TestViewImageStaysWhereTheSessionWorks(t *testing.T) {
-	s := startSession(t, "", func(string, []map[string]any) reply { return hold() }, nil)
-	outside := filepath.Join(t.TempDir(), "private.png")
-	if err := os.WriteFile(outside, tinyPNG, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	link := filepath.Join(s.rt.opts.Project, "innocent.png")
-	if err := os.Symlink(outside, link); err != nil {
-		t.Fatal(err)
-	}
-	view := func(path string) (string, bool, []event.Attachment) {
-		calls := &turnCalls{}
-		args, _ := json.Marshal(map[string]string{"path": path})
-		out, isErr, _ := s.rt.runTool(context.Background(), calls, tc("view_image", string(args)))
-		return out, isErr, calls.images
-	}
-	for _, path := range []string{outside, link, "innocent.png"} {
-		out, isErr, images := view(path)
-		if !isErr || len(images) != 0 || !strings.Contains(out, "outside the project") {
-			t.Fatalf("view_image %s: error=%v images=%d: %s", path, isErr, len(images), out)
-		}
-	}
-	if copies, _ := filepath.Glob(filepath.Join(s.rt.sess.Path, "attachments", "view-*")); len(copies) != 0 {
-		t.Fatalf("a refused picture was copied into the session: %v", copies)
-	}
-	// The user naming the file is leave to look at it.
-	s.type_("@e what is in " + outside + "?")
-	s.waitFor("the message", func() bool { return len(s.events(event.UserMessage)) == 1 })
-	s.settled()
-	if out, isErr, images := view(outside); isErr || len(images) != 1 {
-		t.Fatalf("a picture the user named: error=%v images=%d: %s", isErr, len(images), out)
-	}
-}
-
-// An agent that names a picture has given eagent leave to look at it, as
-// the user's word does: a screenshot it saved outside the project and
-// mentioned mid-turn (the turn that would list it has not ended), and one a
-// finished turn lists under ~ or from the agent's own folder.
-func TestViewImageTakesAPictureAnAgentNamed(t *testing.T) {
+// view_image reads any existing image file on disk (outside the project, via
+// symlinks, under ~, or relative to an agent's folder) without requiring anyone
+// to have named it first, while still enforcing real checks: regular non-empty
+// file, <= 10 MB, and a supported image format.
+func TestViewImageReadsAnyExistingImage(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	s := startSession(t, "", func(string, []map[string]any) reply { return hold() }, nil)
-	view := func(path string) (string, bool, []event.Attachment) {
-		calls := &turnCalls{}
-		args, _ := json.Marshal(map[string]string{"path": path})
-		out, isErr, _ := s.rt.runTool(context.Background(), calls, tc("view_image", string(args)))
-		return out, isErr, calls.images
-	}
-	write := func(path string) string {
+	write := func(path string, data []byte) string {
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(path, tinyPNG, 0o644); err != nil {
+		if err := os.WriteFile(path, data, 0o644); err != nil {
 			t.Fatal(err)
 		}
 		return path
 	}
-	agentDir := t.TempDir()
-	midTurn := write(filepath.Join(t.TempDir(), "shot one.png"))
-	underHome := write(filepath.Join(home, "shots", "home.png"))
-	fromItsFolder := write(filepath.Join(filepath.Dir(agentDir), "beside", "rel.png"))
-	never := write(filepath.Join(t.TempDir(), "never.png"))
-	for _, path := range []string{midTurn, underHome, fromItsFolder, never} {
-		if out, isErr, _ := view(path); !isErr || !strings.Contains(out, "outside the project") {
-			t.Fatalf("view_image %s before anyone named it: error=%v: %s", path, isErr, out)
-		}
+	outside := write(filepath.Join(t.TempDir(), "scratch.png"), tinyPNG)
+	link := filepath.Join(s.rt.opts.Project, "linked.png")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Fatal(err)
 	}
+	underHome := write(filepath.Join(home, "shots", "home.png"), tinyPNG)
+	agentDir := t.TempDir()
+	fromAgentDir := write(filepath.Join(filepath.Dir(agentDir), "beside", "rel.png"), tinyPNG)
 	s.rt.sync(func() {
 		s.rt.append(event.New(event.RelayStart, event.ActorHarness, event.RelayStartData{Name: "codex", Profile: "codex", Agent: "codex", Dir: agentDir}))
-		s.rt.append(event.New(event.RelayProgress, event.ActorHarness, event.RelayProgressData{Name: "codex", Text: "Saved the screenshot to " + midTurn + "."}))
-		s.rt.append(event.New(event.RelayTurn, event.ActorHarness, event.RelayTurnData{Name: "codex", Text: "Done.", Images: []string{"~/shots/home.png", filepath.Join("..", "beside", "rel.png")}}))
 	})
 	s.settled()
-	for _, path := range []string{midTurn, underHome, fromItsFolder} {
-		if out, isErr, images := view(path); isErr || len(images) != 1 {
-			t.Errorf("view_image %s after the agent named it: error=%v images=%d: %s", path, isErr, len(images), out)
+	view := func(path string) (string, bool, []event.Attachment) {
+		calls := &turnCalls{}
+		args, _ := json.Marshal(map[string]string{"path": path})
+		out, isErr, _ := s.rt.runTool(context.Background(), calls, tc("view_image", string(args)))
+		return out, isErr, calls.images
+	}
+	// Real limits are still enforced, leaving no view copy behind on refusal.
+	emptyFile := write(filepath.Join(t.TempDir(), "empty.png"), nil)
+	notImage := write(filepath.Join(t.TempDir(), "notes.txt"), []byte("plain text"))
+	tooBig := write(filepath.Join(t.TempDir(), "huge.png"), append(append([]byte{}, tinyPNG...), make([]byte, finalechat.MaxAttachmentSize)...))
+	aDir := t.TempDir()
+	for _, tc := range []struct {
+		path, want string
+	}{
+		{emptyFile, "not a file with content"},
+		{notImage, "not an image you can look at"},
+		{tooBig, "over 10 MB"},
+		{aDir, "no such file"},
+	} {
+		if out, isErr, images := view(tc.path); !isErr || len(images) != 0 || !strings.Contains(out, tc.want) {
+			t.Fatalf("view_image %s: error=%v images=%d want %q: %s", tc.path, isErr, len(images), tc.want, out)
 		}
 	}
-	if out, isErr, _ := view(never); !isErr {
-		t.Fatalf("a picture nobody named was shown: %s", out)
+	if copies, _ := filepath.Glob(filepath.Join(s.rt.sess.Path, "attachments", "view-*")); len(copies) != 0 {
+		t.Fatalf("a refused file left a copy in the session: %v", copies)
+	}
+	// Any existing supported image anywhere on disk succeeds without being named first.
+	for _, path := range []string{outside, link, "linked.png", "~/shots/home.png", underHome, filepath.Join("..", "beside", "rel.png"), fromAgentDir} {
+		out, isErr, images := view(path)
+		if isErr || len(images) != 1 {
+			t.Fatalf("view_image %s: error=%v images=%d: %s", path, isErr, len(images), out)
+		}
 	}
 }
 

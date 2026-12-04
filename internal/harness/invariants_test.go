@@ -96,8 +96,8 @@ var invRebuiltOtherwise = map[string]string{
 // invWritesState names tests that set turnState fields by hand, so their
 // sessions hold state no record could explain.
 var invWritesState = map[string]string{
-	"TestTailKeepsTheNarratorsCadence":                  "sets saidAt directly",
-	"TestSendMessageAttachesAPictureThatViewImageTakes": "runs send_message by hand, outside any model call, so no reply records what it had seen",
+	"TestTailKeepsTheNarratorsCadence":              "sets saidAt directly",
+	"TestSendMessageAttachesFilesOutsideTheProject": "runs send_message by hand, outside any model call, so no reply records what it had seen",
 }
 
 var invTmpRe = regexp.MustCompile(`^(Test[^/]*?)\d+$`)

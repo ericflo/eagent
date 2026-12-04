@@ -14,8 +14,6 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/ericflo/eagent/internal/event"
 	"github.com/ericflo/eagent/internal/finalechat"
@@ -80,23 +78,6 @@ func (r *Runtime) messageAttachments(raw any) ([]event.Attachment, error) {
 		if err != nil {
 			return nil, fmt.Errorf("attachment %s: %v", p, err)
 		}
-		// This is the one path that sends bytes off the machine, so the file
-		// must really be where the session works, not merely named as if it
-		// were: symlinks are followed before the check.
-		written := abs
-		if real, err := filepath.EvalSymlinks(abs); err == nil {
-			abs = real
-		}
-		// A picture the user or an agent named is one eagent may look at
-		// (view_image); it may go to the user too, under the same rule.
-		// Only a picture: a named file of any other kind stays.
-		byName := false
-		if !r.sendable(abs) {
-			if !r.named(written, abs) {
-				return nil, fmt.Errorf("attachment %s is outside the project and the agent's folder, and the agent did not report it as a picture it made", p)
-			}
-			byName = true
-		}
 		st, err := os.Stat(abs)
 		if err != nil {
 			return nil, fmt.Errorf("attachment %s: %v", p, shortErr(err))
@@ -113,10 +94,6 @@ func (r *Runtime) messageAttachments(raw any) ([]event.Attachment, error) {
 		att, err := r.copyAttachment(abs, "out")
 		if err != nil {
 			return nil, err
-		}
-		if byName && att.Kind != "image" {
-			_ = os.Remove(att.Path)
-			return nil, fmt.Errorf("attachment %s is outside the project and the agent's folder; a file named in the conversation can be sent from there only if it is a picture (png, jpeg, gif, webp)", p)
 		}
 		out = append(out, att)
 	}
@@ -274,19 +251,6 @@ func (r *Runtime) viewImage(p string) (event.Attachment, error) {
 	if err != nil {
 		return event.Attachment{}, err
 	}
-	// Looking at a picture sends its bytes to the model's provider and
-	// keeps a copy in the session, from where it could be attached to a
-	// message. eagent has no other way to read a file, so this is held to
-	// the rule a sent file is: the picture is where the session works, an
-	// agent reported it, or the user named it. Symlinks are followed
-	// before the check.
-	written := abs
-	if real, err := filepath.EvalSymlinks(abs); err == nil {
-		abs = real
-	}
-	if !r.sendable(abs) && !r.named(written, abs) {
-		return event.Attachment{}, fmt.Errorf("%s is outside the project and the agent's folder, and neither the agent nor the user named it. Ask the user for the path if they want you to look at it", p)
-	}
 	st, err := os.Stat(abs)
 	if err != nil {
 		return event.Attachment{}, fmt.Errorf("%s: %v", p, shortErr(err))
@@ -402,144 +366,4 @@ func findByName(root, name string, maxDepth int) string {
 		return nil
 	})
 	return best
-}
-
-// named reports whether the user or an agent wrote this path (as an
-// absolute path or one under ~) in a message, an answer, a progress line or
-// a turn report. The user's word is leave to look at a file wherever it
-// is, and an agent that names a picture mid-turn (a screenshot it saved
-// under /tmp, say) has not finished the turn that would list it. written
-// is the path as the tool was given it, abs the file it resolves to. Not
-// on the loop goroutine.
-func (r *Runtime) named(written, abs string) bool {
-	var texts []string
-	r.sync(func() {
-		for _, ev := range r.st.Events {
-			switch ev.Type {
-			case event.UserMessage, event.UserAnswer, event.RelayProgress, event.RelayTurn:
-			default:
-				continue
-			}
-			var d struct {
-				Text string `json:"text"`
-			}
-			if ev.Decode(&d) == nil && strings.ContainsAny(d.Text, "/~") {
-				texts = append(texts, d.Text)
-			}
-		}
-	})
-	// The path counts when a text holds it whole, as the tool was given
-	// it or as it resolves, absolute or under ~, with nothing of a longer
-	// path on either side: so it may have a space in it, or stand in
-	// quotes (a phone's curved ones too), in a Markdown link or after a
-	// "=".
-	whole := []string{written, abs}
-	if home, err := os.UserHomeDir(); err == nil {
-		homes := []string{home}
-		if real, err := filepath.EvalSymlinks(home); err == nil && real != home {
-			homes = append(homes, real)
-		}
-		for _, p := range []string{written, abs} {
-			for _, h := range homes {
-				if strings.HasPrefix(p, h+string(filepath.Separator)) {
-					whole = append(whole, "~"+strings.TrimPrefix(p, h))
-				}
-			}
-		}
-	}
-	// What a path goes on with: outside ASCII, anything that is not
-	// punctuation or a space.
-	pathRune := func(c rune) bool {
-		if c >= utf8.RuneSelf {
-			return !unicode.IsPunct(c) && !unicode.IsSpace(c)
-		}
-		return c == '/' || c == '_' || c == '-' || c == '.' || c == '~' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
-	}
-	for _, text := range texts {
-		for _, w := range whole {
-			for from := 0; ; {
-				i := strings.Index(text[from:], w)
-				if i < 0 {
-					break
-				}
-				i += from
-				end := i + len(w)
-				prev, _ := utf8.DecodeLastRuneInString(text[:i])
-				next, n := utf8.DecodeRuneInString(text[end:])
-				then, _ := utf8.DecodeRuneInString(text[end+n:])
-				before := i == 0 || !pathRune(prev)
-				after := end == len(text) || !pathRune(next) || next == '.' && (end+1 == len(text) || !pathRune(then))
-				if before && after {
-					return true
-				}
-				from = i + 1
-			}
-		}
-		// A word that is another way to write the same file (through a
-		// link, or with a ".." in it) names it too.
-		for _, word := range strings.Fields(text) {
-			word = strings.TrimFunc(word, func(c rune) bool {
-				return strings.ContainsRune("\"'`()[]<>,;:!?", c) || c >= utf8.RuneSelf && unicode.IsPunct(c)
-			})
-			if !strings.HasPrefix(word, "/") && !strings.HasPrefix(word, "~") {
-				continue
-			}
-			for _, cand := range []string{word, strings.TrimRight(word, ".")} {
-				path := filepath.Clean(relay.ExpandHome(cand))
-				if real, err := filepath.EvalSymlinks(path); err == nil {
-					path = real
-				}
-				if path == abs {
-					return true
-				}
-			}
-		}
-	}
-	return false
-}
-
-// sendable reports whether an already-resolved absolute path may be sent
-// to the user: it lies where the session works (the project, an agent's
-// folder, the session's own files), or an agent's transcript named it as a
-// picture it made or looked at. Not on the loop goroutine.
-func (r *Runtime) sendable(abs string) bool {
-	roots := append(r.sessionRoots(), r.sess.Path)
-	for _, root := range roots {
-		root = filepath.Clean(root)
-		if real, err := filepath.EvalSymlinks(root); err == nil {
-			root = real
-		}
-		if abs == root || strings.HasPrefix(abs, root+string(filepath.Separator)) {
-			return true
-		}
-	}
-	reported := false
-	r.sync(func() {
-		for i := len(r.st.Events) - 1; i >= 0 && !reported; i-- {
-			ev := r.st.Events[i]
-			if ev.Type != event.RelayTurn {
-				continue
-			}
-			var d event.RelayTurnData
-			if ev.Decode(&d) != nil {
-				continue
-			}
-			for _, img := range d.Images {
-				// Agents also write a picture's path under ~ or from
-				// their own folder.
-				img = relay.ExpandHome(img)
-				if rel := r.st.RelayAt(d.Name, ev.Seq); !filepath.IsAbs(img) && rel != nil && rel.Dir != "" {
-					img = filepath.Join(rel.Dir, img)
-				}
-				if real, err := filepath.EvalSymlinks(img); err == nil {
-					img = real
-				}
-				if filepath.Clean(img) == abs {
-					reported = true
-					break
-				}
-			}
-		}
-	})
-	return reported
 }
