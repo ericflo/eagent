@@ -51,12 +51,15 @@ const (
 // spool from EAGENT_PI_STATUS and EAGENT_PI_SPOOL. pi loads TypeScript
 // through jiti; this is plain JavaScript with a few type annotations.
 const piExtension = `// eagent's relay extension for pi. eagent writes this file when it starts pi
-// for a relay and loads it with -e. It does three things:
+// for a relay and loads it with -e. It does four things:
 //   - marks the end of every run in the session file (a custom entry named
 //     eagent-settled), so eagent knows exactly when pi has finished,
 //     retries, compaction and queued follow-ups included;
 //   - keeps a small status file (EAGENT_PI_STATUS) saying which session file
-//     pi writes, whether it is working, and any dialog it is waiting on;
+//     pi writes, whether it is working, any dialog it is waiting on, and
+//     whether thinking blocks started hidden;
+//   - expands tool output in the relay terminal so relay_screen shows full
+//     command output and diffs;
 //   - hands over messages eagent held for the end of a turn: files in the
 //     spool directory (EAGENT_PI_SPOOL), sent as the next user message.
 import * as fs from "node:fs";
@@ -74,7 +77,7 @@ const AFTER_ABORT_MS = 5000; // after an interrupted run, held messages wait thi
 export default function (pi: any) {
 	const statusFile = process.env.EAGENT_PI_STATUS || "";
 	const spool = process.env.EAGENT_PI_SPOOL || "";
-	const status: any = { state: "starting", aborted: false, prompt: "", compacting: false, session_file: "", session_id: "", settled: 0, at: "" };
+	const status: any = { state: "starting", aborted: false, prompt: "", compacting: false, hide_thinking: false, session_file: "", session_id: "", settled: 0, at: "" };
 	let timer: any;
 	let prompting = false;
 
@@ -194,6 +197,18 @@ export default function (pi: any) {
 	}
 
 	pi.on("session_start", (_event: any, ctx: any) => {
+		try {
+			if (ctx && ctx.ui && typeof ctx.ui.setToolsExpanded === "function") {
+				ctx.ui.setToolsExpanded(true);
+			}
+		} catch {}
+		let hideThinking = false;
+		try {
+			if (typeof pi.getSettings === "function") {
+				const settings = pi.getSettings();
+				hideThinking = !!(settings && settings.hideThinkingBlock);
+			}
+		} catch {}
 		// session_entries: what the session already held when pi opened it
 		// (a resumed conversation, the turns a fork keeps) is history to
 		// eagent; everything after it is news, also a turn that finishes
@@ -202,7 +217,7 @@ export default function (pi: any) {
 		try {
 			entries = ctx.sessionManager.getEntries().length;
 		} catch {}
-		save({ state: "idle", compacting: false, session_file: ctx.sessionManager.getSessionFile() || "", session_id: ctx.sessionManager.getSessionId() || "", session_entries: entries });
+		save({ state: "idle", compacting: false, hide_thinking: hideThinking, session_file: ctx.sessionManager.getSessionFile() || "", session_id: ctx.sessionManager.getSessionId() || "", session_entries: entries });
 		// A message held just as a run ended waits here until pi is idle.
 		clearInterval(timer);
 		timer = setInterval(() => {
@@ -443,6 +458,9 @@ type piStatus struct {
 	// Compacting: pi compacts its context (it says idle through that).
 	// Absent from the status of an older extension.
 	Compacting bool `json:"compacting"`
+	// HideThinking: pi started with hideThinkingBlock enabled. Absent from
+	// the status of an older extension.
+	HideThinking bool `json:"hide_thinking,omitempty"`
 }
 
 func readPiStatus(file string) (piStatus, bool) {
@@ -515,7 +533,11 @@ func globEscape(s string) string {
 func (piAgent) poll(s *Seat, now time.Time) {
 	s.leftOvers(now, false)
 	st, ok := readPiStatus(s.spec.StatusFile)
-	if !ok || st.SessionID == "" {
+	if !ok {
+		return
+	}
+	showPiThinking(s, st)
+	if st.SessionID == "" {
 		return
 	}
 	switch inner := s.innerID(); {
@@ -524,6 +546,78 @@ func (piAgent) poll(s *Seat, now time.Time) {
 	case inner != "":
 		s.follow(st.SessionID, st.State == "idle" && strings.TrimSpace(st.Prompt) == "")
 	}
+}
+
+// showPiThinking presses pi's thinking-toggle key once on a fresh launch when
+// the extension reported hideThinkingBlock was enabled, so thinking blocks
+// appear in the relay terminal and relay_screen. Never runs on a reattach,
+// since pi-status.json reflects session_start rather than later manual toggles.
+func showPiThinking(s *Seat, st piStatus) {
+	if st.State == "" || st.State == "starting" || st.Compacting || strings.TrimSpace(st.Prompt) != "" {
+		return
+	}
+	s.mu.Lock()
+	skip := s.attached || s.thinkingShown || s.closed
+	if !skip && !st.HideThinking {
+		s.thinkingShown = true
+		skip = true
+	}
+	s.mu.Unlock()
+	if skip {
+		return
+	}
+	key := piThinkingToggleKey()
+	s.typing.Lock()
+	defer s.typing.Unlock()
+	s.mu.Lock()
+	if s.attached || s.thinkingShown || s.closed {
+		s.mu.Unlock()
+		return
+	}
+	s.thinkingShown = true
+	s.mu.Unlock()
+	if key != "" {
+		_ = s.host.Keys(s.target, key)
+	}
+}
+
+// piThinkingToggleKey is the tmux key name bound to pi's app.thinking.toggle
+// action in keybindings.json (or the legacy toggleThinking name), defaulting
+// to "C-t" (ctrl+t). Returns "" when explicitly unbound or bound only to
+// chords tmux cannot spell.
+func piThinkingToggleKey() string {
+	raw, err := os.ReadFile(filepath.Join(piHome(), "keybindings.json"))
+	if err != nil {
+		return "C-t"
+	}
+	raw = []byte(strings.TrimPrefix(string(raw), "\xef\xbb\xbf"))
+	var cfg map[string]json.RawMessage
+	if json.Unmarshal(raw, &cfg) != nil {
+		return "C-t"
+	}
+	for _, name := range []string{"app.thinking.toggle", "toggleThinking"} {
+		binding, ok := cfg[name]
+		if !ok {
+			continue
+		}
+		var single string
+		if json.Unmarshal(binding, &single) == nil {
+			if keys, ok := keyOf(strings.TrimSpace(single)); ok && len(keys) == 1 {
+				return keys[0]
+			}
+			return ""
+		}
+		var list []string
+		if json.Unmarshal(binding, &list) == nil {
+			for _, k := range list {
+				if keys, ok := keyOf(strings.TrimSpace(k)); ok && len(keys) == 1 {
+					return keys[0]
+				}
+			}
+			return ""
+		}
+	}
+	return "C-t"
 }
 
 // startEntries is how many entries the session file at path held when pi

@@ -3,6 +3,7 @@ package relay
 import (
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -376,5 +377,185 @@ func TestPiLabelNeverRunsPi(t *testing.T) {
 	}
 	if _, err := os.Stat(marker); err == nil {
 		t.Fatal("naming a model ran pi")
+	}
+}
+
+func TestPiThinkingToggleKey(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		raw  string // empty string = no keybindings.json
+		want string
+	}{
+		{"missing", "", "C-t"},
+		{"empty object", `{}`, "C-t"},
+		{"custom string", `{"app.thinking.toggle":"alt+t"}`, "M-t"},
+		{"legacy string", `{"toggleThinking":"alt+t"}`, "M-t"},
+		{"new wins over legacy", `{"app.thinking.toggle":"alt+t","toggleThinking":"ctrl+y"}`, "M-t"},
+		{"array skips untranslatable", `{"app.thinking.toggle":["super+t","ctrl+shift+t"]}`, "C-T"},
+		{"unbound empty array", `{"app.thinking.toggle":[]}`, ""},
+		{"untranslatable only", `{"app.thinking.toggle":"super+t"}`, ""},
+		{"utf8 bom", "\xef\xbb\xbf" + `{"app.thinking.toggle":"ctrl+y"}`, "C-y"},
+		{"malformed json", `{not json`, "C-t"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			agentDir := t.TempDir()
+			t.Setenv("PI_CODING_AGENT_DIR", agentDir)
+			if tc.raw != "" {
+				if err := os.WriteFile(filepath.Join(agentDir, "keybindings.json"), []byte(tc.raw), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := piThinkingToggleKey(); got != tc.want {
+				t.Fatalf("piThinkingToggleKey() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestPiShowThinking(t *testing.T) {
+	t.Run("fresh launch waits for idle without dialog then toggles once", func(t *testing.T) {
+		t.Setenv("PI_CODING_AGENT_DIR", t.TempDir())
+		status := filepath.Join(t.TempDir(), "pi-status.json")
+		h := &fakeHost{alive: true}
+		s := newSeat(Spec{StatusFile: status}, piAgent{}, h, "x", "id")
+		a := piAgent{}
+
+		// Still starting, compacting, or blocked on a dialog: wait.
+		for _, st := range []piStatus{
+			{State: "starting", HideThinking: true},
+			{State: "idle", Prompt: "Pick one", HideThinking: true},
+			{State: "idle", Compacting: true, HideThinking: true},
+		} {
+			writePiStatus(t, status, st)
+			a.poll(s, time.Now())
+			if len(h.keys) != 0 {
+				t.Fatalf("sent keys %v for %+v", h.keys, st)
+			}
+		}
+
+		// Idle with no dialog: presses ctrl+t once.
+		writePiStatus(t, status, piStatus{State: "idle", HideThinking: true, SessionID: "id"})
+		a.poll(s, time.Now())
+		a.poll(s, time.Now())
+		if !slices.Equal(h.keys, []string{"C-t"}) {
+			t.Fatalf("keys = %v, want [C-t]", h.keys)
+		}
+	})
+
+	t.Run("already visible sends nothing", func(t *testing.T) {
+		t.Setenv("PI_CODING_AGENT_DIR", t.TempDir())
+		status := filepath.Join(t.TempDir(), "pi-status.json")
+		h := &fakeHost{alive: true}
+		s := newSeat(Spec{StatusFile: status}, piAgent{}, h, "x", "id")
+		a := piAgent{}
+
+		writePiStatus(t, status, piStatus{State: "idle", HideThinking: false, SessionID: "id"})
+		a.poll(s, time.Now())
+		writePiStatus(t, status, piStatus{State: "idle", HideThinking: true, SessionID: "id"})
+		a.poll(s, time.Now())
+		if len(h.keys) != 0 {
+			t.Fatalf("keys = %v, want none", h.keys)
+		}
+	})
+
+	t.Run("reattach never toggles", func(t *testing.T) {
+		t.Setenv("PI_CODING_AGENT_DIR", t.TempDir())
+		status := filepath.Join(t.TempDir(), "pi-status.json")
+		h := &fakeHost{alive: true}
+		s := attachSeat(Spec{StatusFile: status}, piAgent{}, h, "x", "id", "", time.Now())
+		writePiStatus(t, status, piStatus{State: "idle", HideThinking: true, SessionID: "id"})
+		(piAgent{}).poll(s, time.Now())
+		if len(h.keys) != 0 {
+			t.Fatalf("reattach sent keys %v", h.keys)
+		}
+	})
+
+	t.Run("custom keybinding and unbound", func(t *testing.T) {
+		agentDir := t.TempDir()
+		t.Setenv("PI_CODING_AGENT_DIR", agentDir)
+		if err := os.WriteFile(filepath.Join(agentDir, "keybindings.json"), []byte(`{"app.thinking.toggle":"alt+t"}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		status := filepath.Join(t.TempDir(), "pi-status.json")
+		h := &fakeHost{alive: true}
+		s := newSeat(Spec{StatusFile: status}, piAgent{}, h, "x", "id")
+		writePiStatus(t, status, piStatus{State: "idle", HideThinking: true, SessionID: "id"})
+		(piAgent{}).poll(s, time.Now())
+		if !slices.Equal(h.keys, []string{"M-t"}) {
+			t.Fatalf("keys = %v, want [M-t]", h.keys)
+		}
+
+		if err := os.WriteFile(filepath.Join(agentDir, "keybindings.json"), []byte(`{"app.thinking.toggle":[]}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		h2 := &fakeHost{alive: true}
+		s2 := newSeat(Spec{StatusFile: status}, piAgent{}, h2, "x", "id")
+		(piAgent{}).poll(s2, time.Now())
+		if len(h2.keys) != 0 {
+			t.Fatalf("unbound sent keys %v", h2.keys)
+		}
+	})
+}
+
+func TestPiExtensionExpandsToolsAndReportsHiddenThinking(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed")
+	}
+	const driver = `
+import * as fs from "node:fs";
+import { pathToFileURL } from "node:url";
+const handlers = {};
+const hide = process.env.HIDE_THINKING === "1";
+const expanded = [];
+const pi = {
+	on(ev, fn) { handlers[ev] = fn; },
+	appendEntry() {},
+	sendUserMessage() {},
+	getSettings() { return { hideThinkingBlock: hide }; },
+};
+const ctx = {
+	isIdle: () => true,
+	hasPendingMessages: () => false,
+	sessionManager: { getEntries: () => [], getSessionFile: () => "/tmp/s.jsonl", getSessionId: () => "sess-1" },
+	ui: { setToolsExpanded(v) { expanded.push(v); } },
+};
+const ext = await import(pathToFileURL(process.argv[2]).href);
+ext.default(pi);
+handlers.session_start({}, ctx);
+const st = JSON.parse(fs.readFileSync(process.env.EAGENT_PI_STATUS, "utf8"));
+console.log(JSON.stringify({ expanded, hide_thinking: st.hide_thinking }));
+`
+	for _, hide := range []bool{true, false} {
+		dir := t.TempDir()
+		ext := filepath.Join(dir, "eagent-relay.ts")
+		script := filepath.Join(dir, "driver.mjs")
+		status := filepath.Join(dir, "pi-status.json")
+		if err := os.WriteFile(ext, []byte(piExtension), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(script, []byte(driver), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command(node, script, ext)
+		hideEnv := "0"
+		if hide {
+			hideEnv = "1"
+		}
+		cmd.Env = append(os.Environ(), "EAGENT_PI_STATUS="+status, "HIDE_THINKING="+hideEnv)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("node driver failed: %v\n%s", err, out)
+		}
+		var got struct {
+			Expanded     []bool `json:"expanded"`
+			HideThinking bool   `json:"hide_thinking"`
+		}
+		if err := json.Unmarshal(out, &got); err != nil {
+			t.Fatalf("parse %q: %v", out, err)
+		}
+		if !slices.Equal(got.Expanded, []bool{true}) || got.HideThinking != hide {
+			t.Fatalf("hide=%v got %+v", hide, got)
+		}
 	}
 }

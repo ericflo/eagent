@@ -154,6 +154,8 @@ type Seat struct {
 	catchingUp bool                 // reattached, before the first read to the transcript's end: restored sends wait for it, the history's state is said at it
 	closed     bool
 
+	thinkingShown bool // pi's thinking blocks have been verified or toggled visible on launch
+
 	typing sync.Mutex // one message is pasted and entered at a time
 
 	// sawLast is what the last screen check made of the agent's own
