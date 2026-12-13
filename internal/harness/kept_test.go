@@ -135,6 +135,10 @@ func TestAHoldOnAMessageKeptForEagentIsSentBackOnce(t *testing.T) {
 // After a message has been typed into the agent's terminal, the model is
 // asked for one short line saying it got there.
 func TestAPassedMessageIsAcknowledgedInOneLine(t *testing.T) {
+	// Wait briefly for the seat's delivery event to reach the loop, as the
+	// runtime does in use (wakeSettle); with 0, the look can fire while the
+	// send is still waiting and ask for "waits to be taken up" instead.
+	setFor(t, &wakeSettle, 100*time.Millisecond)
 	var seen tails
 	s := startSession(t, brief, func(_ string, msgs []map[string]any) reply {
 		tail := lastUserText(msgs)
