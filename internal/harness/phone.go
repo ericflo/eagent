@@ -711,22 +711,7 @@ func (p *phone) observe(r *Runtime, ev event.Event) {
 		}
 		text, atts := d.Text, d.Attachments
 		p.enqueue(func(ctx context.Context) {
-			// The status the work is in right now rides on the message, so
-			// it does not blink off while the agent keeps going.
-			act := p.attach()
-			req := finalechat.PostRequest{Body: text, Importance: importance, Meta: map[string]any{"eagent": "message", "seq": ev.Seq, "source_anchor": p.sourceAnchor(ev.Seq)}, Files: attachmentFiles(atts), ClientKey: p.key("m", seq), Activity: act}
-			msg, thread, err := p.client.Post(ctx, p.ref, req)
-			if err != nil && len(req.Files) > 0 {
-				// The files may be refused (storage off, too large); the words still matter.
-				req.Files = nil
-				req.Body = text + "\n\n(" + attachmentSummary(atts) + " could not be uploaded)"
-				req.ClientKey = p.key("m", seq, "text")
-				msg, thread, err = p.client.Post(ctx, p.ref, req)
-			}
-			if err == nil {
-				p.rememberIn(msg, thread)
-				p.markSent(act)
-			}
+			p.postMessage(ctx, ev.Seq, seq, text, importance, atts)
 		})
 	case event.Question:
 		var d event.QuestionData
@@ -1925,4 +1910,45 @@ var _ = fmt.Sprintf
 // server treats this as a navigation hint, never settings authority.
 func (p *phone) sourceAnchor(seq int64) map[string]any {
 	return map[string]any{"dataset_format": "eagent.session-jsonl/v1", "session_id": p.sid, "seq": seq}
+}
+
+// postMessage mirrors one narrator message to the phone, falling back to a
+// text-only post with the server's reason when attachments are refused.
+func (p *phone) postMessage(ctx context.Context, evSeq int64, seq, text, importance string, atts []event.Attachment) {
+	// The status the work is in right now rides on the message, so
+	// it does not blink off while the agent keeps going.
+	act := p.attach()
+	req := finalechat.PostRequest{
+		Body:       text,
+		Importance: importance,
+		Meta:       map[string]any{"eagent": "message", "seq": evSeq, "source_anchor": p.sourceAnchor(evSeq)},
+		Files:      attachmentFiles(atts),
+		ClientKey:  p.key("m", seq),
+		Activity:   act,
+	}
+	msg, thread, err := p.client.Post(ctx, p.ref, req)
+	if err != nil && len(req.Files) > 0 {
+		// The files may be refused (storage off, too large, quota full);
+		// the words still matter, and the server's reason says why.
+		req.Files = nil
+		req.Body = text + "\n\n(" + attachmentSummary(atts) + " could not be uploaded: " + uploadFailureReason(err) + ")"
+		req.ClientKey = p.key("m", seq, "text")
+		msg, thread, err = p.client.Post(ctx, p.ref, req)
+	}
+	if err == nil {
+		p.rememberIn(msg, thread)
+		p.markSent(act)
+	}
+}
+
+// uploadFailureReason extracts a single-line human reason for a failed
+// attachment upload, preferring FinaleChat's own error message when present.
+func uploadFailureReason(err error) string {
+	var fe *finalechat.Error
+	if errors.As(err, &fe) {
+		if msg := strings.TrimSpace(fe.Message); msg != "" {
+			return strings.TrimSpace(shortErr(errors.New(msg)))
+		}
+	}
+	return strings.TrimSpace(shortErr(err))
 }
