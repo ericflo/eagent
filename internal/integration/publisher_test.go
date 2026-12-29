@@ -569,3 +569,180 @@ func TestPublisherHealsPreviouslyPublishedZeroByteSourceFile(t *testing.T) {
 		t.Fatalf("missing non-empty source did not conflict: %v", err)
 	}
 }
+
+// Use sparse files so this exercises the real limits without writing GiBs.
+// Together the outputs and attachments fill the revision. Even one more
+// byte (including the transcript or the viewer) must put it over.
+func fillRevision(t *testing.T, session *store.Session) {
+	t.Helper()
+	for i, remaining := 0, artifact.MaxRevisionBytes; remaining > 0; i++ {
+		dir := filepath.Join(session.Path, []string{"attachments", "outputs"}[i%2])
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, fmt.Sprintf("%d.bin", i))
+		if err := os.WriteFile(path, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		size := min(remaining, artifact.MaxFileBytes)
+		if err := os.Truncate(path, size); err != nil {
+			t.Fatal(err)
+		}
+		remaining -= size
+	}
+}
+
+func TestPublisherKeepsMessagesAfterAssetOverflow(t *testing.T) {
+	f, project, session := newPublicationFixture(t)
+	ctx := context.Background()
+	id, err := Publish(ctx, project, session.ID, "test", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := publicationRecord(t, project, session.ID)
+	fillRevision(t, session)
+	photo := filepath.Join(session.Path, "attachments", "later.txt")
+	if err := os.WriteFile(photo, []byte("kept"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	message, err := session.Append(event.New(event.UserMessage, event.ActorUser, event.UserMessageData{
+		Text: "After the large file", Attachments: []event.Attachment{
+			{Path: "attachments/0.bin", Size: artifact.MaxFileBytes}, {Path: photo, Size: 4},
+		},
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var logs []string
+	logf := func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) }
+	sweep := func() publication {
+		t.Helper()
+		got, err := publish(ctx, project, session.ID, "test", false, false, nil, logf)
+		if err != nil || got != id {
+			t.Fatalf("publication on original artifact: id=%q err=%v", got, err)
+		}
+		return publicationRecord(t, project, session.ID)
+	}
+	rec := sweep()
+	if !rec.Completed || sameRevision(first.RevisionID, rec.RevisionID) ||
+		rec.Manifest.Dataset["last_seq"] != float64(message.Seq) || rec.Manifest.Dataset["capture_complete"] != false ||
+		rec.Manifest.Dataset["omitted_assets"] != float64(4) || rec.Manifest.Dataset["unavailable_attachment_references"] != float64(1) {
+		t.Fatalf("wrong partial capture: %v", rec.Manifest.Dataset)
+	}
+	if _, ok := rec.Manifest.Find("attachments/later.txt"); !ok {
+		t.Fatal("small attachment after overflow missing")
+	}
+	if _, ok := rec.Manifest.Find("attachments/0.bin"); ok {
+		t.Fatal("oversized file present")
+	}
+	statusPath := filepath.Join(stateDir(project), session.ID, "status.json")
+	status := func() string {
+		t.Helper()
+		raw, err := os.ReadFile(statusPath)
+		var s publicationStatus
+		if err != nil || json.Unmarshal(raw, &s) != nil {
+			t.Fatalf("status: %s %v", raw, err)
+		}
+		return s.State
+	}
+	f.mu.Lock()
+	f.calls = 0
+	f.mu.Unlock()
+	sweep()
+	f.mu.Lock()
+	calls := f.calls
+	f.mu.Unlock()
+	if calls != 0 || status() != "published_partial" {
+		t.Fatalf("unchanged partial capture: %d requests, %s", calls, status())
+	}
+	appendPublicationEvent(t, session, "later still")
+	next := sweep()
+	if sameRevision(rec.RevisionID, next.RevisionID) || next.Manifest.Dataset["last_seq"] != float64(message.Seq+1) {
+		t.Fatal("oversize assets blocked the next event")
+	}
+	if len(logs) != 1 || strings.Contains(logs[0], "will retry") || !strings.Contains(logs[0], "excluded 4") {
+		t.Fatalf("expected one notice about the smaller revision, got %v", logs)
+	}
+	if _, err := PublishOnce(ctx, project, session.ID, "test", false, logf); err != nil || len(logs) != 2 {
+		t.Fatalf("explicit publication should disclose omissions too: %v %v", err, logs)
+	}
+	if snap, err := archive.Snapshot(ctx, project, session.ID, "test"); !errors.Is(err, archive.ErrTooLarge) {
+		if snap != nil {
+			snap.Close()
+		}
+		t.Fatalf("local export must stay strict, got %v", err)
+	}
+	for i := 0; i < 4; i++ {
+		subdir := []string{"attachments", "outputs"}[i%2]
+		if err := os.Truncate(filepath.Join(session.Path, subdir, fmt.Sprintf("%d.bin", i)), 1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	full := sweep()
+	if full.Manifest.Dataset["omitted_assets"] != nil || status() != "published" {
+		t.Fatal("limited mode stuck after files fit again")
+	}
+}
+
+func TestPublisherResumesPendingBeforePublishingOversizeSession(t *testing.T) {
+	f, project, session := newPublicationFixture(t)
+	f.failBefore = true
+	ctx := context.Background()
+	if _, err := Publish(ctx, project, session.ID, "test", true); err == nil {
+		t.Fatal("expected interrupted upload")
+	}
+	pending := publicationRecord(t, project, session.ID)
+	fillRevision(t, session)
+	appendPublicationEvent(t, session, "after lost response")
+	if _, err := Publish(ctx, project, session.ID, "test", false); err != nil {
+		t.Fatal(err)
+	}
+	completed := publicationRecord(t, project, session.ID)
+	if !completed.Completed || completed.ClientKey == pending.ClientKey || completed.Manifest.Dataset["omitted_assets"] == nil {
+		t.Fatal("expected a new, smaller revision after completing the pending one")
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.commits != 2 || len(f.attempts) != 3 || f.attempts[0] != f.attempts[1] || f.attempts[1] == f.attempts[2] {
+		t.Fatalf("previous intent was not retried idempotently: %v", f.attempts)
+	}
+}
+
+func TestPublisherStillPausesWhenNativeRecordsCannotFit(t *testing.T) {
+	f, project, session := newPublicationFixture(t)
+	ctx := context.Background()
+	if _, err := Publish(ctx, project, session.ID, "test", true); err != nil {
+		t.Fatal(err)
+	}
+	log := filepath.Join(session.Path, session.Current())
+	info, err := os.Stat(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(log, artifact.MaxFileBytes+1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Publish(ctx, project, session.ID, "test", false); !errors.Is(err, archive.ErrTooLarge) {
+		t.Fatalf("native log truncated or ignored: %v", err)
+	}
+	f.mu.Lock()
+	f.calls = 0
+	f.mu.Unlock()
+	StartPublisher(ctx, project, "test", nil)()
+	f.mu.Lock()
+	calls, commits := f.calls, f.commits
+	f.mu.Unlock()
+	if calls != 0 || commits != 1 {
+		t.Fatalf("retried unpublishable source: calls=%d commits=%d", calls, commits)
+	}
+	if err := os.Truncate(log, info.Size()); err != nil {
+		t.Fatal(err)
+	}
+	appendPublicationEvent(t, session, "fits again")
+	if _, err := Publish(ctx, project, session.ID, "test", false); err != nil {
+		t.Fatal(err)
+	}
+	if publicationRecord(t, project, session.ID).Manifest.Dataset["last_seq"] != float64(2) {
+		t.Fatal("did not resume when source fit")
+	}
+}

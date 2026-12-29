@@ -98,13 +98,9 @@ func cmdArtifact(project string, args []string, output string, recreate bool) in
 		if len(args) != 2 {
 			return fail(fmt.Errorf("usage: eagent artifact publish SESSION [--recreate]"))
 		}
-		var id string
-		var err error
-		if recreate {
-			id, err = integration.RecreatePublication(ctx, project, args[1], version)
-		} else {
-			id, err = integration.Publish(ctx, project, args[1], version, true)
-		}
+		id, err := integration.PublishOnce(ctx, project, args[1], version, recreate, func(format string, args ...any) {
+			fmt.Fprintf(os.Stderr, format+"\n", args...)
+		})
 		if err != nil {
 			return fail(err)
 		}

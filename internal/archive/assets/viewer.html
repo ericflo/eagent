@@ -14,7 +14,7 @@ body{height:auto;min-height:100vh}header.top{display:flex;align-items:center;gap
 <script>/* GO_WASM_RUNTIME */</script>
 <script>
 "use strict";
-const $=id=>document.getElementById(id);let manifest,detail,events=[],view="overview",shown=150,replayed=false,until=Infinity,wasmReady=false,focusedSeq=0;
+const $=id=>document.getElementById(id);let manifest,detail,events=[],view="overview",shown=150,replayed=false,until=Infinity,wasmReady=false,focusedSeq=0,outsideReplay=null;
 const node=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=String(text);if(cls)n.className=cls;return n};
 const button=(text,fn)=>{const b=node("button",text);b.onclick=fn;return b};
 let inspectionReady=false,inspectionTimer;
@@ -29,19 +29,23 @@ async function bootWasm(){
  const compressed=new Blob(parts).stream().pipeThrough(new DecompressionStream("gzip"));const bytes=await new Response(compressed).arrayBuffer();const go=new Go();const loaded=await WebAssembly.instantiate(bytes,go.importObject);void go.run(loaded.instance);wasmReady=true;
 }
 async function load(){inspectionReady=false;clearTimeout(inspectionTimer);const saved=await finale.viewState.read().catch(()=>null);try{
- manifest=await finale.manifest();detail=JSON.parse(await finale.text("derived/summary.json"));events=[];until=Infinity;replayed=false;shown=150;render();$("status").textContent=`Session ${manifest.dataset.session_id} · saved through event ${manifest.dataset.last_seq} at ${new Date(manifest.captured_at).toLocaleString()}${manifest.dataset.capture_complete === false ? " · incomplete: some recorded attachments are unavailable" : ""}`;
+ manifest=await finale.manifest();detail=JSON.parse(await finale.text("derived/summary.json"));events=[];until=Infinity;replayed=false;shown=150;outsideReplay=null;focusedSeq=0;render();$("status").textContent=`Session ${manifest.dataset.session_id} · saved through event ${manifest.dataset.last_seq} at ${new Date(manifest.captured_at).toLocaleString()}${manifest.dataset.omitted_assets ? ` · Full log · ${manifest.dataset.omitted_assets} files omitted for size` : manifest.dataset.capture_complete === false ? " · Some recorded attachments are unavailable" : ""}`;
  const logs=manifest.dataset.files||[],replayInputs=[],encoder=new TextEncoder();let bytes=0,capped=logs.length>128;for(const path of logs.slice(0,128)){let line=0,batch="";for await(const raw of finale.lines(path)){line++;bytes+=encoder.encode(raw).length+1;if(bytes>33554432||events.length>=50000){capped=true;break}batch+=raw+"\n";if(batch.length>200000){replayInputs.push({path,raw:batch});batch="";await new Promise(r=>setTimeout(r,0))}if(!raw.trim())continue;const e=JSON.parse(raw);e.source={file:path.split("/").pop(),line};events.push(e)}if(batch)replayInputs.push({path,raw:batch});if(bytes>33554432||events.length>=50000){capped=true;break}}
- $("display-notice").hidden=!capped;$("display-notice").textContent=capped?"Display limit reached (50,000 events, 32 MiB or 128 source files). Replay below covers the loaded prefix; the complete original files and captured summary remain downloadable.":"";
+ $("display-notice").hidden=!capped;$("display-notice").textContent=capped?"Display limit reached (50,000 events, 32 MiB or 128 source files). Replay covers the loaded prefix. The complete logs and captured summary remain downloadable.":"";
  const max=events.at(-1)?.seq||1;$("until").max=max;$("until").value=max;$("position").textContent=`#${max} · Latest`;
  fillActors();
- render();$("status").textContent+=` · ${events.length.toLocaleString()} events`;
+ render();$("status").textContent+=` · ${events.length.toLocaleString()} events loaded for replay`;
  try{await bootWasm();call("eagentReplayReset",await finale.text("context/replay.json"));for(const input of replayInputs){call("eagentReplayAppend",input.path.split("/").pop(),input.raw);await new Promise(r=>setTimeout(r,0))}replayed=true;detail=call("eagentReplayView",0);$("until").disabled=false;render()}
  catch(e){$("display-notice").hidden=false;$("display-notice").textContent+=" Replay engine unavailable: "+e.message+". The saved summary and original events remain readable."}
- restoreInspection(saved);try{const anchor=await finale.anchor();if(anchor)focusAnchor(anchor)}catch(e){$("display-notice").hidden=false;$("display-notice").textContent+=" "+e.message} }catch(e){failure(e)}}
+ restoreInspection(saved);try{const anchor=await finale.anchor();if(anchor)await focusAnchor(anchor)}catch(e){$("display-notice").hidden=false;$("display-notice").textContent+=" "+e.message} }catch(e){failure(e)}}
 function fillActors(){const chosen=$("actor").value,order=["user","eagent","summarizer","harness","orchestrator","task","narrator"],seen=new Set(events.map(e=>e.actor).filter(Boolean)),names=[...order.filter(a=>seen.has(a)),...[...seen].filter(a=>!order.includes(a)).sort()];$("actor").replaceChildren(node("option","All actors"));$("actor").firstChild.value="";for(const a of names)$("actor").append(node("option",a));if(names.includes(chosen))$("actor").value=chosen}
-function filtered(){const query=$("search").value.toLowerCase(),actor=$("actor").value;return events.filter(e=>e.seq<=until&&(!focusedSeq||e.seq===focusedSeq)&&(!actor||e.actor===actor)&&(!query||JSON.stringify(e).toLowerCase().includes(query)))}
+function filtered(){if(focusedSeq&&outsideReplay?.seq===focusedSeq)return [outsideReplay];const query=$("search").value.toLowerCase(),actor=$("actor").value;return events.filter(e=>e.seq<=until&&(!focusedSeq||e.seq===focusedSeq)&&(!actor||e.actor===actor)&&(!query||JSON.stringify(e).toLowerCase().includes(query)))}
 function table(headers,rows){const wrap=node("div",undefined,"table"),t=node("table"),head=node("tr");for(const h of headers)head.append(node("th",h));t.append(head);for(const row of rows){const tr=node("tr");for(const v of row)tr.append(node("td",v??""));t.append(tr)}wrap.append(t);return wrap}
-function render(){saveInspection();$("focus-notice").hidden=!focusedSeq;$("reveal-focus").hidden=!finale.connected;$("focus-label").textContent=`Selected event #${focusedSeq}.`;for(const b of document.querySelectorAll("[data-view]"))b.setAttribute("aria-pressed",String(b.dataset.view===view));const more=document.querySelector(".archive-more");if(more.querySelector("[aria-pressed=true]"))more.open=true;const root=$("content");root.replaceChildren();if(!detail)return;fillActors();
+function render(){saveInspection();$("focus-notice").hidden=!focusedSeq;$("reveal-focus").hidden=!finale.connected;const isolated=focusedSeq&&outsideReplay?.seq===focusedSeq;
+ $("focus-label").textContent=`Selected event #${focusedSeq}.`+(isolated?" This event is beyond the replay range. Showing its original record only.":"");
+ $("clear-focus").textContent=isolated?"Return to replay":"Show all events";
+ document.querySelector(".timeline").hidden=!!isolated;
+ for(const b of document.querySelectorAll("[data-view]"))b.setAttribute("aria-pressed",String(b.dataset.view===view));const more=document.querySelector(".archive-more");if(more.querySelector("[aria-pressed=true]"))more.open=true;const root=$("content");root.replaceChildren();if(!detail)return;fillActors();
  if(["chat","usage","events"].includes(view)){
  const pane=node("div");pane.id="pane";pane.className="pane";root.append(pane);
  const snapshotEvents=events.filter(e=>e.seq<=until);
@@ -49,17 +53,58 @@ function render(){saveInspection();$("focus-notice").hidden=!focusedSeq;$("revea
  if(view==="events")root.prepend(node("p",`${selected.length.toLocaleString()} matching events`,"muted"));
  window.EagentArchive.now=()=>new Date(snapshotEvents.at(-1)?.ts||manifest.captured_at).getTime();
  window.EagentSessionView.render(pane,detail,(view==="events"?selected.slice(0,shown):selected).map(e=>({...e,file:e.source.file,line:e.source.line})),view==="events"?"timeline":view);
- if(view==="events"&&focusedSeq)pane.querySelector('tr.row')?.click();
+ if(view==="events"&&focusedSeq){
+  pane.querySelector('tr.row')?.click();
+  const atts=selected[0]?.data?.attachments||selected[0]?.data?.images;
+  if(Array.isArray(atts)&&atts.length)pane.append(window.EagentArchive.attachments(atts));
+ }
  if(view==="events"&&selected.length>shown)root.append(button("Show more events",()=>{shown+=150;render()}));
  return}
  if(view==="overview"){
  root.append(node("h2",detail.first_message||`Session ${detail.id}`));const stats=node("div",undefined,"stats");for(const [label,value]of [["Captured state",detail.status],["Events",detail.events],["Agents",detail.agents?.length||0],["Input tokens",Number(detail.tokens||0).toLocaleString()],["Estimated cost",`$${Number(detail.cost_usd||0).toFixed(4)}${detail.priced?"":" (partial)"}`],["Elapsed",`${Math.round((detail.duration_s||0)/60)} min`]]){const card=node("div",label,"stat");card.append(node("strong",value));stats.append(card)}root.append(stats,node("p","State is reconstructed from the saved event log. Agents shown here describe the captured session; this archive does not control them.","muted"));root.append(node("p",detail.price_basis === "catalog_at_capture" ? "Cost estimates use the rate catalog saved at capture. Historical billing and past prompt/configuration values are unknown unless recorded in the native events." : "Cost estimates use this viewer’s catalog. Historical billing and past prompt/configuration values are unknown unless recorded in the native events.","muted"));root.append(table(["Actor","Model","Calls","Input","Output","Cached","Cost estimate"],(detail.usage||[]).map(u=>[u.actor,u.model,u.calls,u.input,u.output,u.cached,`$${u.cost_usd.toFixed(4)}`])));if(detail.last_reason)root.append(node("p",(detail.done?"Finished: ":"Stopped to wait for you: ")+detail.last_reason));if(detail.question)root.append(node("p","Pending at capture: "+JSON.stringify(detail.question),"notice"));return}
- if(view==="files"){root.append(node("p","The original JSONL records, attachments and full tool outputs are preserved. Use Download archive in FinaleChat to retain the entire website."));const list=node("div");list.id="files";for(const f of manifest.files){const item=node("div");item.append(node("strong",f.path),node("small",` · ${f.size.toLocaleString()} bytes · SHA-256 ${f.sha256}`));if(f.size<=16777216)item.append(button("Inspect",async()=>{try{const text=await finale.text(f.path);const d=node("details"),summary=node("summary","File contents");d.append(summary,node("pre",text));d.open=true;item.append(d)}catch(e){failure(e)}}));list.append(item)}root.append(list);return}
+ if(view==="files"){root.append(node("p",manifest.dataset.omitted_assets?`The complete event log is saved. This revision omits ${manifest.dataset.omitted_assets} attachments or outputs to fit archive limits. See context/omitted-assets.json for paths and sizes. Check the chat or earlier revisions for copies.`:"The original JSONL records and the files listed below are preserved. Use Download archive in FinaleChat to retain the website."));const list=node("div");list.id="files";for(const f of manifest.files){const item=node("div");item.append(node("strong",f.path),node("small",` · ${f.size.toLocaleString()} bytes · SHA-256 ${f.sha256}`));if(f.size<=16777216)item.append(button("Inspect",async()=>{try{const text=await finale.text(f.path);const d=node("details"),summary=node("summary","File contents");d.append(summary,node("pre",text));d.open=true;item.append(d)}catch(e){failure(e)}}));list.append(item)}root.append(list);return}
  if(view==="prompts"){root.append(node("p","This is eagent's conversation as its model saw it at the selected point, reconstructed by eagent's own view function. The system prompt and the lines added for a single call are not in the log."));if(!replayed){root.append(node("p","Wait for the replay engine to load."));return}root.append(button("Show the conversation",()=>{try{const pre=node("pre",JSON.stringify(call("eagentReplayConversation",Number.isFinite(until)?until:0),null,2),"conversation");root.querySelector("pre.conversation")?.remove();root.append(pre)}catch(e){failure(e)}}));return}
  let selected=filtered();if(view==="tools")selected=selected.filter(e=>e.type==="tool.result"||e.type.startsWith("proc.")||e.data?.tool_calls?.length);
  root.append(node("p",`${selected.length.toLocaleString()} matching events`,"muted"));for(const e of selected.slice(0,shown)){const card=node("article",undefined,"event"),head=node("div",undefined,"event-head");head.append(button(`#${e.seq}`,()=>setUntil(e.seq)),node("strong",e.type),node("span",`${e.actor||"harness"}${e.task?" · "+e.task:""}`),node("span",`${e.source.file}:${e.source.line}`),node("span",new Date(e.ts).toLocaleString()));if(finale.connected)head.append(button("Find chat message",()=>{void finale.reveal({dataset_format:manifest.dataset.format,session_id:manifest.dataset.session_id,seq:e.seq}).then(()=>{$("status").textContent="Use Show matching chat message above the viewer to return to the conversation."}).catch(failure)}));card.append(head);const text=e.data?.text||e.data?.output||e.data?.summary||e.data?.reason||e.data?.description;if(text)card.append(node("div",String(text).slice(0,14000),"body"));for(const a of e.data?.attachments||e.data?.images||[]){const path="attachments/"+String(a.path||a.name).split(/[\\/]/).pop();if(manifest.files.some(f=>f.path===path)&&String(a.content_type).startsWith("image/"))card.append(button("Show "+(a.name||"image"),async()=>{try{const parts=[];for await(const p of finale.chunks(path))parts.push(p);const img=node("img");img.className="attachment";img.alt=a.name||"Session image";const src=URL.createObjectURL(new Blob(parts,{type:a.content_type}));img.onload=()=>URL.revokeObjectURL(src);img.src=src;card.append(img)}catch(e){failure(e)}}))}const raw=node("details");raw.append(node("summary","Complete event"),node("pre",JSON.stringify(e,null,2)));card.append(raw);root.append(card)}if(selected.length>shown){const more=button("Show more events",()=>{shown+=150;render()});more.id="load-more";root.append(more)}}
 function setUntil(seq,keepFocus=false){if(!replayed)return;if(!keepFocus)focusedSeq=0;until=seq;detail=call("eagentReplayView",seq);$("until").value=seq;$("position").textContent=`#${seq}`;shown=150;render()}
-function focusAnchor(a){if(a.dataset_format!==manifest.dataset.format||a.session_id!==manifest.dataset.session_id)throw new Error("The selected event belongs to another session.");const found=events.find(e=>a.seq?e.seq===a.seq:a.file?e.source.file===a.file.split("/").pop()&&e.source.line===a.line:a.message_id?JSON.stringify(e).includes(a.message_id):e.id===a.event_id);if(!found)throw new Error("The selected event is not in the loaded archive prefix. It may not have been captured yet, or may exceed the display limit.");focusedSeq=found.seq;view="events";for(const key of ["search","actor"])$(key).value="";setUntil(found.seq,true);render()}
+// The index starts a read at most 1 MiB before the requested record.
+// Keep the normal replay bounded and never feed an isolated event to it.
+async function readArchivedEvent(seq){
+ const index="derived/event-offsets.json";
+ if(!Number.isSafeInteger(seq)||seq>manifest.dataset.last_seq||!manifest.files.some(f=>f.path===index))return null;
+ const start=JSON.parse(await finale.text(index)).findLast(row=>row.seq<=seq);
+ const file=manifest.files.find(f=>f.path===start?.file&&f.role==="source");
+ if(!file||!Number.isSafeInteger(start.offset)||start.offset<0)return null;
+ const decoder=new TextDecoder(),end=Math.min(file.size,start.offset+17*1048576);
+ let tail="",line=start.line;
+ for(let offset=start.offset;offset<end;offset+=1048576){
+  const length=Math.min(end-offset,1048576);
+  const part=await finale.read(file.path,{offset,length});
+  const rows=(tail+decoder.decode(part,{stream:true})).split("\n");
+  tail=rows.pop();
+  for(const raw of rows){
+   const source={file:file.path.split("/").pop(),line:line++};
+   if(!raw.trim())continue;
+   const ev=JSON.parse(raw);
+   if(ev.seq===seq)return {...ev,source};
+   if(ev.seq>seq)return null;
+  }
+ }
+ return null;
+}
+async function focusAnchor(a){
+ if(a.dataset_format!==manifest.dataset.format||a.session_id!==manifest.dataset.session_id)throw new Error("The selected event belongs to another session.");
+ let found=events.find(e=>a.seq?e.seq===a.seq:a.file?e.source.file===a.file.split("/").pop()&&e.source.line===a.line:a.message_id?JSON.stringify(e).includes(a.message_id):e.id===a.event_id);
+ if(!found&&a.seq){
+  outsideReplay=await readArchivedEvent(a.seq);
+  found=outsideReplay;
+ }
+ if(!found)throw new Error("The selected event is unavailable in this revision.");
+ focusedSeq=found.seq;view="events";
+ for(const key of ["search","actor"])$(key).value="";
+ if(!outsideReplay)setUntil(found.seq,true);
+ render();
+}
 $("reveal-focus").onclick=()=>{void finale.reveal({dataset_format:manifest.dataset.format,session_id:manifest.dataset.session_id,seq:focusedSeq}).then(()=>{$("status").textContent="Use Show matching chat message above the viewer to return to the conversation."}).catch(failure)};
 window.EagentArchive.changed=saveInspection;
 window.EagentArchive.attachments=atts=>{const list=node("div",undefined,"atts");for(const a of atts){const path="attachments/"+String(a.path||a.name).split(/[\\/]/).pop();const f=manifest?.files.find(f=>f.path===path);if(!f){list.append(node("span",`${a.name||"Attachment"} · unavailable`,"muted"));continue}list.append(button(a.name||"Attachment",async()=>{try{if(!String(a.content_type).startsWith("image/")){const pre=node("pre",await finale.text(path));list.append(pre);return}const parts=[];for await(const part of finale.chunks(path))parts.push(part);const img=node("img");img.className="attachment";img.alt=a.name||"Session image";const url=URL.createObjectURL(new Blob(parts,{type:a.content_type}));img.onload=img.onerror=()=>URL.revokeObjectURL(url);img.src=url;list.append(img)}catch(e){failure(e)}}))}return list};

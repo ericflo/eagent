@@ -41,6 +41,13 @@ type publication struct {
 	Recapture   bool              `json:"needs_recapture,omitempty"`
 }
 
+type publicationStatus struct {
+	State     string    `json:"state"`
+	Message   string    `json:"message"`
+	At        time.Time `json:"at"`
+	Signature string    `json:"signature,omitempty"`
+}
+
 func stateDir(project string) string {
 	return filepath.Join(project, ".agents/eagent/finalechat-state")
 }
@@ -96,19 +103,25 @@ func fingerprint(m artifact.Manifest) string {
 // Publish resumes pending uploads before taking a fresh snapshot. force is
 // for the explicit CLI command; it does not enable future publication.
 func Publish(ctx context.Context, project, session, version string, force bool) (string, error) {
-	return publish(ctx, project, session, version, force, false, nil)
+	return publish(ctx, project, session, version, force, false, nil, nil)
 }
 
 // RecreatePublication is only called for one explicitly named deleted archive.
 // Ordinary forced publication is never permission to bypass deletion/history.
 func RecreatePublication(ctx context.Context, project, session, version string) (string, error) {
-	return publish(ctx, project, session, version, true, true, nil)
+	return publish(ctx, project, session, version, true, true, nil, nil)
+}
+
+// PublishOnce is the explicit CLI operation. Report omissions even if
+// this exact revision has already been committed by a background sweep.
+func PublishOnce(ctx context.Context, project, session, version string, recreate bool, logf func(string, ...any)) (string, error) {
+	return publish(ctx, project, session, version, true, recreate, nil, logf)
 }
 
 // publish captures and uploads a session's archive. shared is the project
 // part of the source signature when the caller (a sweep over many sessions)
 // computed it once already; nil computes it here.
-func publish(ctx context.Context, project, session, version string, force, recreate bool, shared map[string]any) (_ string, resultErr error) {
+func publish(ctx context.Context, project, session, version string, force, recreate bool, shared map[string]any, logf func(string, ...any)) (_ string, resultErr error) {
 	if finalechat.Disabled() {
 		return "", finalechat.ErrDisabled
 	}
@@ -133,25 +146,47 @@ func publish(ctx context.Context, project, session, version string, force, recre
 		return "", err
 	}
 	defer unlock()
+	statusPath := filepath.Join(directory, "status.json")
+	var pending publication
+	var previous publicationStatus
+	if raw, err := os.ReadFile(statusPath); err == nil {
+		_ = json.Unmarshal(raw, &previous)
+	}
+	var signature string
+	skipStatus := false
 	defer func() {
-		status := "published"
-		message := "Archive publication is current."
-		if resultErr != nil {
-			status, message = "pending", "Publication did not complete; its captured intent is retained for retry."
-			if errors.Is(resultErr, ErrPublicationDeleted) {
-				status, message = "remote_deleted", ErrPublicationDeleted.Error()
-			}
-			if errors.Is(resultErr, ErrPublicationConflict) {
-				status, message = "conflicted", "Local source history must preserve both pending and published native records before publication can continue."
-			}
-			if errors.Is(resultErr, ErrWaitingForMirror) {
-				status, message = "waiting-for-mirror", resultErr.Error()
-			}
+		if skipStatus {
+			return
 		}
-		_ = writeJSONAtomic(filepath.Join(directory, "status.json"), map[string]any{"state": status, "message": message, "at": time.Now().UTC()})
+		next := publicationStatus{At: time.Now().UTC()}
+		switch {
+		case resultErr == nil && pending.Manifest.Dataset["omitted_assets"] != nil:
+			next.State = "published_partial"
+			next.Message = fmt.Sprintf("Published the complete event log. Archive limits excluded %v attachment or output files from this revision. See context/omitted-assets.json.", pending.Manifest.Dataset["omitted_assets"])
+		case resultErr == nil:
+			next.State, next.Message = "published", "Archive publication is current."
+		case errors.Is(resultErr, ErrPublicationDeleted):
+			next.State, next.Message = "remote_deleted", ErrPublicationDeleted.Error()
+		case errors.Is(resultErr, ErrPublicationConflict):
+			next.State, next.Message = "conflicted", "Local source history must preserve both pending and published native records before publication can continue."
+		case errors.Is(resultErr, ErrWaitingForMirror):
+			next.State, next.Message = "waiting-for-mirror", resultErr.Error()
+		case errors.Is(resultErr, archive.ErrTooLarge):
+			next.State = "too_large"
+			next.Message = resultErr.Error() + ". Automatic publication is paused until the archive inputs change."
+			next.Signature = signature
+		default:
+			next.State, next.Message = "pending", "Publication did not complete. Its captured intent is retained for retry."
+		}
+		_ = writeJSONAtomic(statusPath, next)
+		// A growing session can stay over the limit for many sweeps.
+		// Announce transitions once across all publishers. The CLI always
+		// reports omissions and returns any error directly to its caller.
+		if logf != nil && (next.State == "published_partial" || next.State == "too_large" && !force) && (force || next.State != previous.State) {
+			logf("artifact %s: %s", info.ID, next.Message)
+		}
 	}()
 	path := filepath.Join(directory, "publication.json")
-	var pending publication
 	if raw, err := os.ReadFile(path); err == nil {
 		if err := json.Unmarshal(raw, &pending); err != nil {
 			return "", fmt.Errorf("invalid publisher journal: %w", err)
@@ -198,7 +233,7 @@ func publish(ctx context.Context, project, session, version string, force, recre
 	if shared == nil {
 		shared = projectSignature(project)
 	}
-	signature, err := sessionSignature(project, info, version, shared)
+	signature, err = sessionSignature(project, info, version, shared)
 	if err != nil {
 		return "", err
 	}
@@ -208,6 +243,14 @@ func publish(ctx context.Context, project, session, version string, force, recre
 	// and again at shutdown.
 	if !force && !recreate && pending.Completed && pending.Signature == signature {
 		return pending.ArtifactID, nil
+	}
+	// An immutable upload already in flight must finish even if the live
+	// session has since grown past the limit. Never replace its journal with
+	// the signature of a capture that failed.
+	resuming := pending.ArtifactID != "" && !pending.Completed && pending.Directory != "" && !pending.Recapture
+	if !force && !resuming && previous.State == "too_large" && previous.Signature == signature {
+		skipStatus = true
+		return "", nil
 	}
 	if pending.ArtifactID == "" && !force && !mirrorPosted(info) {
 		// The mirror's first Post creates the thread with its title; an
@@ -259,7 +302,7 @@ func publish(ctx context.Context, project, session, version string, force, recre
 		_ = os.RemoveAll(oldDirectory)
 		return nil
 	}
-	if pending.ArtifactID != "" && !pending.Completed && pending.Directory != "" && !pending.Recapture {
+	if resuming {
 		if err := complete(); err != nil {
 			if !errors.Is(err, ErrPublicationConflict) {
 				return "", err
@@ -280,7 +323,7 @@ func publish(ctx context.Context, project, session, version string, force, recre
 	if pending.Completed && sameRevision(head.Artifact.CurrentRevisionID, pending.RevisionID) && pending.Signature == signature {
 		return pending.ArtifactID, nil
 	}
-	snapshot, err := archive.SnapshotIn(ctx, project, info.ID, version, directory)
+	snapshot, err := archive.SnapshotForPublication(ctx, project, info.ID, version, directory)
 	if err != nil {
 		return "", err
 	}
@@ -427,19 +470,19 @@ func StartPublisher(ctx context.Context, project, version string, logf func(stri
 			if !active(info.Path) && known != nil && !slices.Contains(sessions, info.ID) {
 				continue
 			}
-			if _, err := publish(ctx, project, info.ID, version, false, false, shared); err != nil {
-				if ctx.Err() == nil {
-					if errors.Is(err, ErrPublicationDeleted) {
-						logf("artifact %s: %v", info.ID, err)
-					} else if errors.Is(err, ErrWaitingForMirror) {
-						logf("artifact %s: waiting for phone mirror (will retry)", info.ID)
-					} else {
-						logf("artifact %s: %v (will retry)", info.ID, err)
-					}
-				}
-				if ctx.Err() != nil {
-					return
-				}
+			_, err := publish(ctx, project, info.ID, version, false, false, shared, logf)
+			if ctx.Err() != nil {
+				return
+			}
+			switch {
+			case err == nil, errors.Is(err, archive.ErrTooLarge):
+				// Size notices are emitted under the per-session lock.
+			case errors.Is(err, ErrPublicationDeleted):
+				logf("artifact %s: %v", info.ID, err)
+			case errors.Is(err, ErrWaitingForMirror):
+				logf("artifact %s: waiting for phone mirror (will retry)", info.ID)
+			default:
+				logf("artifact %s: %v (will retry)", info.ID, err)
 			}
 		}
 	}

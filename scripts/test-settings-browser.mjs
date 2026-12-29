@@ -310,6 +310,35 @@ try {
   console.log('PASS shared usage chart, agent table and chat; earlier states exclude later reports and model conversation');
 
 
+  // The server can anchor a chat message beyond the replay prefix. Add
+  // an indexed record in a 129th source file to the bridge fixture only.
+  await page.evaluate(() => {
+    const add = (path, role, content) => {
+      const bytes = [...new TextEncoder().encode(content)];
+      fixture.files[path] = bytes;
+      fixture.manifest.files.push({path, role, size: bytes.length});
+      if (role === 'source') fixture.manifest.dataset.files.push(path);
+    };
+    for (let i = 1; i < 128; i++) add('sessions/gap-' + i + '.jsonl', 'source', '');
+    const file = 'sessions/later.jsonl';
+    const record = {seq: 131, ts: '2026-12-10T12:00:00Z', type: 'user.message', actor:'user', data:{text:'Beyond replay'}};
+    add(file, 'source', '\n' + JSON.stringify(record) + '\n');
+    add('derived/event-offsets.json', 'derived', JSON.stringify([{seq:131, file, offset:1, line:2}]));
+    Object.assign(fixture.manifest.dataset, {last_seq:131, capture_complete:false, omitted_assets:4});
+    window.anchor = {dataset_format:fixture.manifest.dataset.format, session_id:fixture.manifest.dataset.session_id, seq:131};
+    document.querySelector('iframe').src = '/viewer?later=1';
+  });
+  await frame.locator('#focus-label').filter({hasText: 'beyond the replay range'}).waitFor();
+  await frame.locator('.tl tr.detail').filter({hasText: 'Beyond replay'}).waitFor();
+  assert.match(await frame.locator('#status').innerText(), /4 files omitted/);
+  await frame.getByRole('button', {name:'Find chat message'}).click();
+  await page.waitForFunction(() => window.revealed?.seq === 131);
+  await frame.getByRole('button', {name:'Return to replay'}).click();
+  assert.equal(await frame.locator('#until').isVisible(), true);
+  assert.ok(Number(await frame.locator('#until').getAttribute('max')) < 131);
+  assert.deepEqual(errors, []);
+  console.log('PASS chat link beyond the replay range reads a single record and keeps replay bounded');
+
   // The exact same exported page opens from disk with verified captured data.
   await page.unroute('**/*');
   await page.goto(pathToFileURL(path.join(archive, 'settings/index.html')).href);

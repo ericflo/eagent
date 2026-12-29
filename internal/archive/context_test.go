@@ -119,7 +119,22 @@ func TestCaptureAuditPreservesCompletePrefixAndRejectsUnboundedOrEscapingFiles(t
 
 func TestAttachmentReferencesExplicitlyReportMissingAndChangedFiles(t *testing.T) {
 	sessionPath := t.TempDir()
-	exported := &Export{Dir: t.TempDir(), Manifest: artifact.Manifest{Dataset: map[string]any{}, Files: []artifact.File{{Path: "attachments/present.png", Role: "asset", Size: 12}, {Path: "attachments/changed.png", Role: "asset", Size: 15}}}}
+	exported := &Export{Dir: t.TempDir(), Manifest: artifact.Manifest{Dataset: map[string]any{}}}
+	files := map[string]os.FileInfo{}
+	if err := os.Mkdir(filepath.Join(sessionPath, "attachments"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for name, size := range map[string]int{"present.png": 12, "changed.png": 15} {
+		path := filepath.Join(sessionPath, "attachments", name)
+		if err := os.WriteFile(path, make([]byte, size), 0600); err != nil {
+			t.Fatal(err)
+		}
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files["attachments/"+name] = info
+	}
 	ev := event.New(event.UserMessage, event.ActorUser, event.UserMessageData{Attachments: []event.Attachment{
 		{Path: filepath.Join(sessionPath, "attachments/present.png"), Size: 12},
 		{Path: filepath.Join(sessionPath, "attachments/missing.png"), Size: 12},
@@ -127,7 +142,12 @@ func TestAttachmentReferencesExplicitlyReportMissingAndChangedFiles(t *testing.T
 		{Path: filepath.Join(t.TempDir(), "outside.png"), Size: 12},
 	}})
 	ev.Seq = 10
-	if err := exported.captureReferences(sessionPath, []event.Event{ev}); err != nil {
+	root, err := os.OpenRoot(sessionPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if err := exported.captureAssets(context.Background(), root, sessionPath, []event.Event{ev}, files, false); err != nil {
 		t.Fatal(err)
 	}
 	if exported.Manifest.Dataset["capture_complete"] != false || exported.Manifest.Dataset["unavailable_attachment_references"] != 3 {

@@ -31,7 +31,10 @@ func (e *Export) captureAudit(ctx context.Context, project string) error {
 	if err != nil {
 		return err
 	}
-	if !info.Mode().IsRegular() || info.Size() > artifact.MaxFileBytes {
+	if info.Size() > artifact.MaxFileBytes {
+		return fileTooLarge(path)
+	}
+	if !info.Mode().IsRegular() {
 		return fmt.Errorf("settings audit must be a bounded regular file")
 	}
 	f, err := root.Open(path)
@@ -64,14 +67,10 @@ type attachmentReference struct {
 
 // Native attachment paths identify files the session claims to carry. Missing
 // references are explicit; an export never guesses a file outside the session.
-func (e *Export) captureReferences(sessionPath string, events []event.Event) error {
-	files := map[string]artifact.File{}
-	for _, file := range e.Manifest.Files {
-		files[file.Path] = file
-	}
+func attachmentReferences(sessionPath string, events []event.Event, files map[string]os.FileInfo) ([]attachmentReference, map[string]int64) {
 	seen := map[string]bool{}
 	refs := []attachmentReference{}
-	missing := 0
+	messages := map[string]int64{}
 	for _, ev := range events {
 		var payload struct {
 			Attachments []event.Attachment `json:"attachments"`
@@ -80,11 +79,7 @@ func (e *Export) captureReferences(sessionPath string, events []event.Event) err
 		if json.Unmarshal(ev.Data, &payload) != nil {
 			continue
 		}
-		for _, att := range append(payload.Attachments, payload.Images...) {
-			if seen[att.Path] {
-				continue
-			}
-			seen[att.Path] = true
+		for i, att := range append(payload.Attachments, payload.Images...) {
 			ref := attachmentReference{Path: att.Path, Sequence: ev.Seq, Status: "unavailable"}
 			rel := filepath.Clean(att.Path)
 			if filepath.IsAbs(rel) {
@@ -97,22 +92,24 @@ func (e *Export) captureReferences(sessionPath string, events []event.Event) err
 			rel = filepath.ToSlash(rel)
 			if artifact.ValidPath(rel) && (strings.HasPrefix(rel, "attachments/") || strings.HasPrefix(rel, "outputs/")) {
 				ref.ArchivePath = rel
+				// A message can refer to a photo more than once. Keep its
+				// first reference for provenance and last use for retention.
+				if i < len(payload.Attachments) {
+					messages[rel] = ev.Seq
+				}
 				if file, ok := files[rel]; ok {
 					ref.Status = "included"
-					if att.Size > 0 && file.Size != att.Size {
+					if att.Size > 0 && file.Size() != att.Size {
 						ref.Status = "recorded_size_mismatch"
 					}
 				}
 			}
-			if ref.Status != "included" {
-				missing++
+			if !seen[att.Path] {
+				seen[att.Path] = true
+				refs = append(refs, ref)
 			}
-			refs = append(refs, ref)
 		}
 	}
 	sort.Slice(refs, func(i, j int) bool { return refs[i].Path < refs[j].Path })
-	e.Manifest.Dataset["capture_complete"] = missing == 0
-	e.Manifest.Dataset["unavailable_attachment_references"] = missing
-	e.Manifest.Dataset["completeness_scope"] = "Complete committed JSONL prefix and declared session attachments at the captured file lengths; project files, running processes, credentials and unrecorded tool effects are excluded."
-	return e.addJSON("context/attachments.json", "context", refs)
+	return refs, messages
 }

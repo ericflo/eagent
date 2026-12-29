@@ -187,3 +187,44 @@ func TestSnapshotSkipsEmptyAndUncommittedSubsessionFiles(t *testing.T) {
 		t.Fatalf("empty output asset = (%+v, %v), want 0-byte asset", asset, ok)
 	}
 }
+
+func TestAssetCopyUsesMeasuredFileAndLength(t *testing.T) {
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	const name = "output.txt"
+	path := filepath.Join(dir, name)
+	write := func(text string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("first")
+	measured, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write("first and later")
+	out := &Export{Dir: t.TempDir()}
+	if err := out.addAsset(root, name, measured); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(filepath.Join(out.Dir, name)); err != nil || string(data) != "first" {
+		t.Fatalf("copied past the measured prefix: %q, %v", data, err)
+	}
+	write("cut")
+	if err := (&Export{Dir: t.TempDir()}).addAsset(root, name, measured); err == nil {
+		t.Fatal("accepted a shortened asset")
+	}
+	if err := os.Rename(path, path+".old"); err != nil {
+		t.Fatal(err)
+	}
+	write("other")
+	if err := (&Export{Dir: t.TempDir()}).addAsset(root, name, measured); err == nil {
+		t.Fatal("accepted a replacement asset")
+	}
+}

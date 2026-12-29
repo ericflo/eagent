@@ -10,10 +10,10 @@ import (
 	"embed"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
-	"mime"
 	"os"
 	"path/filepath"
 	"sort"
@@ -34,6 +34,23 @@ import (
 //go:embed assets/*
 var assets embed.FS
 
+// ErrTooLarge means a new capture cannot fit the portable archive limits.
+// Retrying identical inputs will not help.
+var ErrTooLarge = errors.New("archive too large")
+
+func fileTooLarge(name string) error {
+	return fmt.Errorf("%w: %s exceeds %d MiB", ErrTooLarge, name, artifact.MaxFileBytes>>20)
+}
+
+// eventOffset lets the viewer resolve a FinaleChat sequence beyond the
+// replay prefix. Offsets point at whole native records, never a text copy.
+type eventOffset struct {
+	Seq    int64  `json:"seq"`
+	File   string `json:"file"`
+	Offset int64  `json:"offset"`
+	Line   int    `json:"line"`
+}
+
 type Export struct {
 	Dir      string
 	Manifest artifact.Manifest
@@ -48,8 +65,18 @@ func Snapshot(ctx context.Context, project, ref, version string) (*Export, error
 	return SnapshotIn(ctx, project, ref, version, "")
 }
 
-// SnapshotIn keeps a pending publication in a persistent private directory.
+// SnapshotIn stages a full export. It never omits files to fit a size limit.
 func SnapshotIn(ctx context.Context, project, ref, version, parent string) (*Export, error) {
+	return snapshot(ctx, project, ref, version, parent, false)
+}
+
+// SnapshotForPublication keeps every native record even when the optional
+// assets must be limited to fit a FinaleChat revision.
+func SnapshotForPublication(ctx context.Context, project, ref, version, parent string) (*Export, error) {
+	return snapshot(ctx, project, ref, version, parent, true)
+}
+
+func snapshot(ctx context.Context, project, ref, version, parent string, publish bool) (*Export, error) {
 	info, err := store.Resolve(store.Root(project), ref)
 	if err != nil {
 		return nil, err
@@ -78,6 +105,7 @@ func SnapshotIn(ctx context.Context, project, ref, version, parent string) (*Exp
 	}
 	st := state.New()
 	var logs []string
+	var offsets []eventOffset
 	var sourceBytes int64
 	for _, entry := range entries {
 		if !strings.HasSuffix(entry.Name(), ".jsonl") || entry.IsDir() {
@@ -98,7 +126,7 @@ func SnapshotIn(ctx context.Context, project, ref, version, parent string) (*Exp
 		}
 		if stat.Size() > artifact.MaxFileBytes {
 			f.Close()
-			return nil, fmt.Errorf("session file exceeds archive limit")
+			return nil, fileTooLarge(name)
 		}
 		if stat.Size() == 0 {
 			// Pending subsession files created before rollover (CreateSubsession)
@@ -106,7 +134,7 @@ func SnapshotIn(ctx context.Context, project, ref, version, parent string) (*Exp
 			f.Close()
 			continue
 		}
-		var committed int64
+		var committed, nextOffset int64
 		line := 0
 		err = out.add(name, "source", "application/x-ndjson", func(dst io.Writer) error {
 			scan := bufio.NewScanner(io.LimitReader(f, stat.Size()))
@@ -125,6 +153,10 @@ func SnapshotIn(ctx context.Context, project, ref, version, parent string) (*Exp
 					}
 					if ev.Seq <= st.LastSeq() {
 						return fmt.Errorf("%s:%d: non-increasing event sequence", entry.Name(), line)
+					}
+					if committed >= nextOffset {
+						offsets = append(offsets, eventOffset{Seq: ev.Seq, File: name, Offset: committed, Line: line})
+						nextOffset = committed + artifact.MaxBlobBytes
 					}
 					ev.Source = event.Source{File: entry.Name(), Line: line}
 					st.Apply(ev)
@@ -156,6 +188,11 @@ func SnapshotIn(ctx context.Context, project, ref, version, parent string) (*Exp
 	out.Manifest.Dataset["files"] = logs
 	out.Manifest.Dataset["last_seq"] = st.LastSeq()
 	out.Manifest.Dataset["committed_bytes"] = sourceBytes
+	if sourceBytes > 32<<20 || len(st.Events) > 50000 || len(logs) > 128 {
+		if err := out.addJSON("derived/event-offsets.json", "derived", offsets); err != nil {
+			return nil, err
+		}
+	}
 	meta := projection.Metadata{ID: info.ID, Started: info.Started, Modified: st.Events[len(st.Events)-1].Time, Subsessions: len(logs), Size: sourceBytes, Pricing: projection.CapturePricing(st)}
 	out.Detail = projection.Detail(meta, st)
 	if err := out.addJSON("derived/summary.json", "derived", out.Detail); err != nil {
@@ -167,8 +204,9 @@ func SnapshotIn(ctx context.Context, project, ref, version, parent string) (*Exp
 	if err := out.addJSON("context/pricing.json", "context", meta.Pricing); err != nil {
 		return nil, err
 	}
-	// These directories contain native tool outputs and session attachments.
-	// WalkDir never follows symlinks; Root.Open also confines every read.
+	// Record asset lengths now, but defer copying potentially gigabytes of
+	// data until we know the size of the entire revision.
+	assetsToCopy := make(map[string]fs.FileInfo)
 	for _, subdir := range []string{"outputs", "attachments"} {
 		err = filepath.WalkDir(filepath.Join(info.Path, subdir), func(path string, d fs.DirEntry, walkErr error) error {
 			if os.IsNotExist(walkErr) {
@@ -194,29 +232,12 @@ func SnapshotIn(ctx context.Context, project, ref, version, parent string) (*Exp
 			if !artifact.ValidPath(name) {
 				return fmt.Errorf("asset has an unportable name: %s", name)
 			}
-			f, err := root.Open(rel)
+			stat, err := d.Info()
 			if err != nil {
 				return err
 			}
-			defer f.Close()
-			stat, err := f.Stat()
-			if err != nil {
-				return err
-			}
-			if stat.Size() > artifact.MaxFileBytes {
-				return fmt.Errorf("asset exceeds archive limit: %s", name)
-			}
-			ct := mime.TypeByExtension(filepath.Ext(name))
-			if ct == "" {
-				ct = "application/octet-stream"
-			}
-			return out.add(name, "asset", ct, func(w io.Writer) error {
-				n, err := io.Copy(w, io.LimitReader(f, stat.Size()))
-				if err == nil && n != stat.Size() {
-					err = fmt.Errorf("asset changed during snapshot: %s", name)
-				}
-				return err
-			})
+			assetsToCopy[name] = stat
+			return nil
 		})
 		if err != nil {
 			return nil, err
@@ -265,9 +286,7 @@ func SnapshotIn(ctx context.Context, project, ref, version, parent string) (*Exp
 	if err := out.captureAudit(ctx, project); err != nil {
 		return nil, err
 	}
-	if err := out.captureReferences(info.Path, st.Events); err != nil {
-		return nil, err
-	}
+	editor.Close()
 	if err := out.addJSON("context/provenance.json", "context", map[string]any{"captured_at": out.Manifest.CapturedAt, "project": project, "runtime_settings": "Unknown unless explicitly recorded in session events. This settings snapshot describes defaults at capture time.", "restore": "Inspect this archive before restoring. Restoring does not run tools or reconnect old process IDs.", "source_root": info.Path}); err != nil {
 		return nil, err
 	}
@@ -318,6 +337,9 @@ func SnapshotIn(ctx context.Context, project, ref, version, parent string) (*Exp
 			return nil, err
 		}
 	}
+	if err := out.captureAssets(ctx, root, info.Path, st.Events, assetsToCopy, publish); err != nil {
+		return nil, err
+	}
 	sort.Slice(out.Manifest.Files, func(i, j int) bool { return out.Manifest.Files[i].Path < out.Manifest.Files[j].Path })
 	if err := out.Manifest.Validate(); err != nil {
 		return nil, err
@@ -326,11 +348,45 @@ func SnapshotIn(ctx context.Context, project, ref, version, parent string) (*Exp
 	if err != nil {
 		return nil, err
 	}
-	if err := os.WriteFile(filepath.Join(dir, "manifest.json"), append(manifest, '\n'), 0o600); err != nil {
+	// The SDK and Verify bound the on-disk file too. Valid compact JSON
+	// can cross that bound once indented.
+	if len(manifest)+1 > artifact.MaxManifestBytes {
+		manifest, err = json.Marshal(out.Manifest)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		manifest = append(manifest, '\n')
+	}
+	if err := os.WriteFile(filepath.Join(dir, "manifest.json"), manifest, 0o600); err != nil {
 		return nil, err
 	}
 	ok = true
 	return out, nil
+}
+
+// An asset can grow while we stage the rest of the archive. Copy only the
+// measured prefix, and reject replacements or truncation since the walk.
+func (e *Export) addAsset(root *os.Root, name string, measured fs.FileInfo) error {
+	f, err := root.Open(filepath.FromSlash(name))
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	current, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if !current.Mode().IsRegular() || !os.SameFile(measured, current) {
+		return fmt.Errorf("asset changed during snapshot: %s", name)
+	}
+	return e.add(name, "asset", assetType(name), func(w io.Writer) error {
+		_, err := io.CopyN(w, f, measured.Size())
+		if err == io.EOF {
+			return fmt.Errorf("asset changed during snapshot: %s", name)
+		}
+		return err
+	})
 }
 
 func committedLines(data []byte, atEOF bool) (int, []byte, error) {
@@ -365,7 +421,7 @@ func (e *Export) add(name, role, ct string, copy func(io.Writer) error) error {
 		return err
 	}
 	whole := sha256.New()
-	chunked := &chunkWriter{dst: io.MultiWriter(f, whole), pending: make([]byte, 0, artifact.MaxBlobBytes)}
+	chunked := &chunkWriter{name: name, dst: io.MultiWriter(f, whole), pending: make([]byte, 0, artifact.MaxBlobBytes)}
 	err = copy(chunked)
 	if err == nil {
 		err = f.Sync()
@@ -383,6 +439,7 @@ func (e *Export) add(name, role, ct string, copy func(io.Writer) error) error {
 }
 
 type chunkWriter struct {
+	name    string
 	dst     io.Writer
 	pending []byte
 	chunks  []artifact.Chunk
@@ -391,7 +448,7 @@ type chunkWriter struct {
 
 func (w *chunkWriter) Write(raw []byte) (int, error) {
 	if w.size+int64(len(raw)) > artifact.MaxFileBytes {
-		return 0, fmt.Errorf("archive file exceeds limit")
+		return 0, fileTooLarge(w.name)
 	}
 	n, err := w.dst.Write(raw)
 	w.size += int64(n)
