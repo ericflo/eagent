@@ -1,0 +1,92 @@
+when:
+  - event: push
+    branch: main
+  - event: pull_request
+    branch: main
+
+steps:
+  - name: prepare-node
+    image: localhost:32000/epsilon-ci-node22:main-20270101100148-fab7177a311a@sha256:233d585656d85d04ddbf97eabfe5297e9f428c8b1920817690469c32c0dc7aec
+    commands:
+      - |-
+        set -eu
+        export HOME=/tmp/ci-home
+        mkdir -p "$HOME"
+        mkdir .wp-tools && cp "$$(command -v node)" .wp-tools/
+    backend_options:
+      kubernetes:
+        resources:
+          requests: {cpu: 150m, memory: 256Mi, ephemeral-storage: 256Mi}
+          limits: {cpu: "2", memory: 2Gi, ephemeral-storage: 4Gi}
+        securityContext:
+          runAsNonRoot: true
+          runAsUser: 1000
+          runAsGroup: 1000
+          fsGroup: 1000
+          seccompProfile: {type: RuntimeDefault}
+          allowPrivilegeEscalation: false
+          capabilities: {drop: [ALL]}
+
+  - name: test-24
+    image: localhost:32000/epsilon-ci-go:main-20261231103742-d05bb8726fe6@sha256:3692f714b792a0b8a9926f256c7f07f53a498dcf21c6c5b4d7bb65e1f3edc97d
+    commands:
+      - |-
+        set -eu
+        export HOME=/tmp/ci-home
+        mkdir -p "$HOME"
+        export GOTOOLCHAIN=go1.24.13
+        export PATH="$PWD/.wp-tools:$PATH" EAGENT_FINALECHAT=off CGO_ENABLED=1 GOCACHE=/tmp/build GOPATH=/tmp/go GOFLAGS=-buildvcs=false
+        test -z "$$(gofmt -l .)"
+        go vet ./...
+        result=0
+        go test -race -json ./... > /tmp/report || result=$$?
+        go run ./scripts/testtimes -warn 5s -fail 30s -summary /tmp/summary /tmp/report
+        cat /tmp/summary
+        test "$$result" -eq 0
+        go build -o /tmp/eagent ./cmd/eagent
+        /tmp/eagent version
+    backend_options:
+      kubernetes:
+        resources:
+          requests: {cpu: 150m, memory: 256Mi, ephemeral-storage: 256Mi}
+          limits: {cpu: "2", memory: 4Gi, ephemeral-storage: 7Gi}
+        securityContext:
+          runAsNonRoot: true
+          runAsUser: 1000
+          runAsGroup: 1000
+          fsGroup: 1000
+          seccompProfile: {type: RuntimeDefault}
+          allowPrivilegeEscalation: false
+          capabilities: {drop: [ALL]}
+
+  - name: test-27
+    image: localhost:32000/epsilon-ci-go:main-20261231103742-d05bb8726fe6@sha256:3692f714b792a0b8a9926f256c7f07f53a498dcf21c6c5b4d7bb65e1f3edc97d
+    commands:
+      - |-
+        set -eu
+        export HOME=/tmp/ci-home
+        mkdir -p "$HOME"
+        export GOTOOLCHAIN=go1.27.5
+        export PATH="$PWD/.wp-tools:$PATH" EAGENT_FINALECHAT=off CGO_ENABLED=1 GOCACHE=/tmp/build GOPATH=/tmp/go GOFLAGS=-buildvcs=false
+        test -z "$$(gofmt -l .)"
+        go vet ./...
+        result=0
+        go test -race -json ./... > /tmp/report || result=$$?
+        go run ./scripts/testtimes -warn 5s -fail 30s -summary /tmp/summary /tmp/report
+        cat /tmp/summary
+        test "$$result" -eq 0
+        go build -o /tmp/eagent ./cmd/eagent
+        /tmp/eagent version
+    backend_options:
+      kubernetes:
+        resources:
+          requests: {cpu: 150m, memory: 256Mi, ephemeral-storage: 256Mi}
+          limits: {cpu: "2", memory: 4Gi, ephemeral-storage: 7Gi}
+        securityContext:
+          runAsNonRoot: true
+          runAsUser: 1000
+          runAsGroup: 1000
+          fsGroup: 1000
+          seccompProfile: {type: RuntimeDefault}
+          allowPrivilegeEscalation: false
+          capabilities: {drop: [ALL]}
