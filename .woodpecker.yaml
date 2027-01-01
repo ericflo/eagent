@@ -34,12 +34,18 @@ steps:
         set -eu
         export HOME=/tmp/ci-home
         mkdir -p "$HOME"
+        # Session logs are append-heavy. Exercise their timing and visibility
+        # on the same local filesystem as the test temp directories.
+        mkdir -p /tmp/eagent-checkout
+        cp -R . /tmp/eagent-checkout/
+        cd /tmp/eagent-checkout
+        export GOMAXPROCS=2
         export GOTOOLCHAIN=go1.24.13
         export PATH="$PWD/.wp-tools:$PATH" EAGENT_FINALECHAT=off CGO_ENABLED=1 GOCACHE=/tmp/build GOPATH=/tmp/go GOFLAGS=-buildvcs=false
         test -z "$$(gofmt -l .)"
         go vet ./...
         result=0
-        go test -race -json ./... > /tmp/report || result=$$?
+        go test -race -p 2 -json ./... > /tmp/report || result=$$?
         go run ./scripts/testtimes -warn 5s -fail 30s -summary /tmp/summary /tmp/report
         cat /tmp/summary
         test "$$result" -eq 0
@@ -66,12 +72,18 @@ steps:
         set -eu
         export HOME=/tmp/ci-home
         mkdir -p "$HOME"
+        # Session logs are append-heavy. Exercise their timing and visibility
+        # on the same local filesystem as the test temp directories.
+        mkdir -p /tmp/eagent-checkout
+        cp -R . /tmp/eagent-checkout/
+        cd /tmp/eagent-checkout
+        export GOMAXPROCS=2
         export GOTOOLCHAIN=go1.27.5
         export PATH="$PWD/.wp-tools:$PATH" EAGENT_FINALECHAT=off CGO_ENABLED=1 GOCACHE=/tmp/build GOPATH=/tmp/go GOFLAGS=-buildvcs=false
         test -z "$$(gofmt -l .)"
         go vet ./...
         result=0
-        go test -race -json ./... > /tmp/report || result=$$?
+        go test -race -p 2 -json ./... > /tmp/report || result=$$?
         go run ./scripts/testtimes -warn 5s -fail 30s -summary /tmp/summary /tmp/report
         cat /tmp/summary
         test "$$result" -eq 0
