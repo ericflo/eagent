@@ -1,3 +1,4 @@
+# Woodpecker runs gofmt, vet, builds and version checks.
 name: CI
 
 on:
@@ -10,7 +11,7 @@ permissions:
 
 jobs:
   check:
-    name: gofmt, vet, test, build
+    name: Race tests
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -18,16 +19,11 @@ jobs:
         go: ["1.24.x", "stable"]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: ${{ matrix.go }}
-      - name: gofmt
-        run: |
-          unformatted="$(gofmt -l .)"
-          if [ -n "$unformatted" ]; then
-            printf 'Go files require gofmt:\n%s\n' "$unformatted"; exit 1
-          fi
-      - run: go vet ./...
       - name: go test -race ./...
         run: go test -race -json ./... > "$RUNNER_TEMP/test.json"
         env:
@@ -39,5 +35,3 @@ jobs:
         run: |
           [ -f "$RUNNER_TEMP/test.json" ] || exit 0
           go run ./scripts/testtimes -warn 5s -fail 30s -summary "$GITHUB_STEP_SUMMARY" "$RUNNER_TEMP/test.json"
-      - run: go build -o eagent ./cmd/eagent
-      - run: ./eagent version
